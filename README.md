@@ -94,12 +94,12 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **Resolution- & action-dim-agnostic core:** `VisualConvEncoder` computes its `SpatialSoftmax` grid dynamically for any `(H, W)`; `ExAbsHierarchicalPlanner` uses `self.executor` + continuous `act_dim`-agnostic CEM (boosting `TwoRoom` success from `87.5%` → `100%`).
 - **Strict fairness & zero oracle crutches:** `ablation_3d_push` now gives `baseline` the exact same `ResidualEncoder3D(48)` and runs purely latent MPC (`z - z_goal`, no coordinate probes in planning); `eval_ice_adaptation` evaluates on a held-out split; `world_session.raw_action` blocks purely via neural `ViabilitySDF` (`w_val > tau_max`).
 
-### What Changed in `v0.2.1` (Real Media Analyzer & Scale-Free Anomaly Gate, FIX #11–13)
+### What Changed in `v0.2.1` (Real Media Analyzer & Scale-Free Anomaly Gate)
 - **`jepa_analyze_media` (10th MCP tool):** Analyzes local photo sequences (`.png`, `.jpg`, `.webp`, `.pt`) and video files (`.mp4`, `.mov`, arbitrary resolution/aspect ratio via `ffmpeg`) using frozen `facebook/dinov2-small` (`uv sync --extra vision`) or offline `VisualConvEncoder` fallback, while preserving `source_num_frames`, `sampled_frame_indices`, and `source_anomaly_frames`.
 - **Scale-free Weber–Fechner + LOO MAD gate (`media_features.py`):** Replaced hardcoded absolute floors in `loo_inliers` with relative Leave-One-Out median/MAD + Weber–Fechner ratio (`> weber_ratio * max(med_t, 1e-6)`), avoiding false positives on static sensor noise, camera pan, or gradual lighting ramps while catching teleports, occlusions, and scene cuts (`12/12` on the external `dinov2-small` live QA matrix).
 - **Strict action-dim validation (`world_session.py`):** `raw_action` raises a clear `ValueError` on mismatched action vector dimensions before model execution.
 
-### What Changed in `v0.2.2` (Port-Hamiltonian Dissipation & $O(D)$ Sketched `SADL`, FIX #14)
+### What Changed in `v0.2.2` (Port-Hamiltonian Dissipation & $O(D)$ Sketched `SADL`)
 - **Passive Port-Hamiltonian dissipation (`symplectic.py`):** Added `DissipationNet` (`gamma(q, p) >= 0` via `softplus`, Strang-splitting `p <- exp(-gamma * sub_dt) * p`) to `SymplecticPredictor(dissipative=True)` so friction and inelastic contacts are modeled passively without energy blow-up, while `cycle_residual` continues checking the reversible conservative backbone (`apply_dissipation=False`).
 - **Linear-in-`D` Sketched `SADL` (`sadl.py`):** Added `sketch_dim: int | None = 64` (Johnson–Lindenstrauss Gaussian sketch under `torch.no_grad()` when `D > sketch_dim`), removing the $O(D^3)$ bottleneck on large backbones (`D = 1024..8192`) while preserving 100% backward compatibility for `D <= 64` and strict `L2` target gradient isolation.
 
