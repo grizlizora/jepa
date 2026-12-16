@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
+import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { describe, it } from 'node:test';
 import { dirname, resolve } from 'node:path';
@@ -21,8 +22,30 @@ function parseToolText(res: RpcRes): Record<string, unknown> {
   return JSON.parse(content[0]!.text) as Record<string, unknown>;
 }
 
+function writeSyntheticPpmFrames(dir: string, count: number, jumpIdx: number): void {
+  mkdirSync(dir, { recursive: true });
+  const w = 32;
+  const h = 32;
+  for (let t = 0; t < count; t += 1) {
+    const px = Buffer.alloc(w * h * 3, 20);
+    const cx = Math.floor(4 + t * 2.5);
+    const cy = t === jumpIdx ? 26 : 16;
+    for (let y = 0; y < h; y += 1) {
+      for (let x = 0; x < w; x += 1) {
+        const i = (y * w + x) * 3;
+        if (t === jumpIdx) px[i] = 240;
+        if ((x - cx) ** 2 + (y - cy) ** 2 <= 9) px[i + 1] = 230;
+      }
+    }
+    writeFileSync(resolve(dir, `f_${String(t).padStart(2, '0')}.ppm`),
+      Buffer.concat([Buffer.from(`P6\n${w} ${h}\n255\n`, 'ascii'), px]));
+  }
+}
+
 describe('jepa-live-qa stdio MCP server', () => {
-  it('handles initialize, tools/list (9 tools), start, check_action block, plan_step & stop', async () => {
+  it('handles initialize, tools/list (10 tools), jepa_analyze_media, world loop & stop', async () => {
+    const mediaDir = `/tmp/jmcp-frames-${process.pid}`;
+    writeSyntheticPpmFrames(mediaDir, 8, 5);
     const proc = spawn(process.execPath, ['--experimental-strip-types', serverPath], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, JEPA_MCP_SOCK: `/tmp/jmcp-t-${process.pid}.sock` },
@@ -46,43 +69,42 @@ describe('jepa-live-qa stdio MCP server', () => {
       const rInit = await rpc('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test' } });
       assert.equal(rInit.result?.['protocolVersion'], '2024-11-05');
       proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
-      const rPing = await rpc('ping');
-      assert.deepEqual(rPing.result, {});
+      assert.deepEqual((await rpc('ping')).result, {});
 
       const rList = await rpc('tools/list');
       const tools = rList.result?.['tools'] as Array<{ name: string }>;
-      assert.equal(tools.length, 9);
+      assert.equal(tools.length, 10);
+
+      const rMedia = await rpc('tools/call', {
+        name: 'jepa_analyze_media', arguments: { paths: [mediaDir], backbone: 'visual_conv', offline: true },
+      });
+      assert.equal(rMedia.result?.['isError'], false);
+      const mData = parseToolText(rMedia)['data'] as Record<string, unknown>;
+      assert.equal(mData['backbone_used'], 'visual_conv');
+      assert.equal(mData['num_frames'], 8);
+      assert.ok((mData['anomaly_frames'] as number[]).includes(5));
 
       const rStart = await rpc('tools/call', {
         name: 'jepa_start_world', arguments: { world: 'two_room', seed: 42 },
       });
       assert.equal(rStart.result?.['isError'], false);
-      const startBody = parseToolText(rStart);
-      assert.equal((startBody['data'] as Record<string, unknown>)['world'], 'two_room');
+      assert.equal((parseToolText(rStart)['data'] as Record<string, unknown>)['world'], 'two_room');
 
-      const rAdv = await rpc('tools/call', {
-        name: 'jepa_check_action', arguments: { action: [1.0, 0.0] },
-      });
-      assert.equal(rAdv.result?.['isError'], false);
-      const advData = parseToolText(rAdv)['data'] as Record<string, unknown>;
-      assert.equal(advData['blocked'], true);
+      const rAdv = await rpc('tools/call', { name: 'jepa_check_action', arguments: { action: [1.0, 0.0] } });
+      assert.equal((parseToolText(rAdv)['data'] as Record<string, unknown>)['blocked'], true);
 
       const rPlan = await rpc('tools/call', {
         name: 'jepa_plan_step', arguments: { goal_xy: [0.38, 0.40], steps: 4 },
       });
-      assert.equal(rPlan.result?.['isError'], false);
-      const planData = parseToolText(rPlan)['data'] as Record<string, unknown>;
-      assert.equal(planData['violations'], 0);
+      assert.equal((parseToolText(rPlan)['data'] as Record<string, unknown>)['violations'], 0);
 
       const rStop = await rpc('tools/call', { name: 'jepa_stop', arguments: {} });
-      assert.equal(rStop.result?.['isError'], false);
-      const stopData = parseToolText(rStop)['data'] as Record<string, unknown>;
-      assert.equal(stopData['stopped'], true);
+      assert.equal((parseToolText(rStop)['data'] as Record<string, unknown>)['stopped'], true);
     } finally {
       rl.close();
       proc.stdin.end();
+      rmSync(mediaDir, { recursive: true, force: true });
     }
-    const exitCode = await new Promise<number | null>((res) => proc.once('exit', res));
-    assert.equal(exitCode, 0);
+    assert.equal(await new Promise<number | null>((res) => proc.once('exit', res)), 0);
   });
 });

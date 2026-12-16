@@ -86,6 +86,20 @@ export const JEPA_TOOLS: readonly McpToolSpec[] = [
     },
   },
   {
+    name: 'jepa_analyze_media',
+    description: 'Analyze local photo/frame paths, directories, or video with Hybrid JEPA Core.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        paths: { type: 'array', items: { type: 'string' } },
+        backbone: { type: 'string', enum: ['auto', 'dinov2', 'visual_conv'] },
+        offline: { type: 'boolean' },
+        device: { type: 'string' },
+      },
+      required: ['paths'],
+    },
+  },
+  {
     name: 'jepa_stop',
     description: 'Shut down the live JEPA QA Python daemon cleanly.',
     inputSchema: { type: 'object', properties: {} },
@@ -101,20 +115,15 @@ const TOOL_CMD: Readonly<Record<string, string>> = {
   jepa_snapshot: 'snapshot',
   jepa_rollback: 'rollback',
   jepa_reality_gate: 'reality-gate',
+  jepa_analyze_media: 'analyze-media',
   jepa_stop: 'stop',
 };
 
-export function mapToolCall(
-  name: string,
-  rawArgs: Record<string, unknown> = {},
-): MappedDaemonCall {
+export function mapToolCall(name: string, rawArgs: Record<string, unknown> = {}): MappedDaemonCall {
   const cmd = TOOL_CMD[name];
   if (cmd === undefined) throw new Error(`UNKNOWN_TOOL:${name}`);
-  if (name === 'jepa_plan_step' && !Array.isArray(rawArgs['goal_xy'])) {
-    throw new Error('INVALID_ARG:goal_xy');
-  }
-  if (name === 'jepa_check_action' && !Array.isArray(rawArgs['action'])) {
-    throw new Error('INVALID_ARG:action');
-  }
+  if (name === 'jepa_plan_step' && !Array.isArray(rawArgs['goal_xy'])) throw new Error('INVALID_ARG:goal_xy');
+  if (name === 'jepa_check_action' && !Array.isArray(rawArgs['action'])) throw new Error('INVALID_ARG:action');
+  if (name === 'jepa_analyze_media' && !Array.isArray(rawArgs['paths'])) throw new Error('INVALID_ARG:paths');
   return { cmd, args: rawArgs };
 }

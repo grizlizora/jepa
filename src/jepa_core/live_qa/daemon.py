@@ -9,6 +9,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from jepa_core.live_qa.media_analyzer import analyze_media
 from jepa_core.live_qa.multi_world_suite import run_multi_world_suite, run_reality_gate
 from jepa_core.live_qa.world_session import WorldSession
 
@@ -47,6 +48,12 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
             dev = args.get("device", "cpu")
             gate = run_reality_gate(offline=off, prefer_device=dev)
             return {"ok": True, "cmd": cmd, "data": gate}
+        if norm == "analyze-media":
+            paths = [str(p) for p in (args.get("paths") or [])]
+            bb = str(args.get("backbone", "auto"))
+            off = bool(args.get("offline", True))
+            dev = args.get("device", "cpu")
+            return {"ok": True, "cmd": cmd, "data": analyze_media(paths, bb, off, dev)}
         if state.session is None:
             return {"ok": False, "cmd": cmd, "error": "SESSION_NOT_STARTED"}
         sess = state.session
