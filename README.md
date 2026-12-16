@@ -73,6 +73,21 @@ All metrics below were measured directly from deterministic `uv run` executions 
 | | `tilt_violation` | `0.5817` | **`0.0`** | **Zero violations** |
 | **Multi-World Randomized Reality Gate (Pure Neural SDF)** (`run_reality_gate`) | `shield_block_rate` / `total_violations` | — | **`1.0` / `0`** | `passed: true`, `sha256_immutable: true` |
 
+### Live Photo & Video Causality Matrix via MCP (`jepa_analyze_media`, `dinov2-small` — 12/12)
+
+Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1024`, `1920×1080`, vertical `1080×1920`) without uploading raw media to git (`visual_conv` fast fallback scores `8/9` on Suite 2 videos, missing `05_abrupt_teleport` & Suite 1 cut):
+
+| Scene / Ground Truth | Expected Break | `rollout_drift` | `cow_surprise_peak` | `source_anomaly_frames` | Result |
+| :--- | :---: | :---: | :---: | :---: | :--- |
+| Smooth desk mug (`[01..03]`, `1024×1024`) | `[]` | `0.0083` | `0.3016` | **`[]`** | **PASS (`0%` FP)** |
+| Broken cup/scene (`[01..04]`) & mixed `.png/.jpg/.webp` | `[3]` | `0.0108–0.0109` | `0.9945–0.9990` | **`[3]`** | **PASS** |
+| Normal videos `01..04` (sensor noise, pan, lighting ramp, 3 objects) | `[]` | `0.0137–0.0150` | `0.0083–0.0206` | **`[]`** | **4/4 PASS (`0%` FP)** |
+| `05_abrupt_teleport_f6.mp4` | `6` | `0.0171` | `0.0772` | **`[6]`** | **PASS** |
+| `06_camera_occlusion_f5_f6.mp4` | `5..6` | `0.0926` | `0.8521` | **`[5, 6, 7, 8]`** | **PASS** |
+| `07_collision_reversal_f6.mp4` | `6` | `0.0146` | `0.2698` | **`[6, 7]`** | **PASS** |
+| `08_hd_1080p_cut_f5.mp4` (`1920×1080`) | `5` | `1.7192` | `2.2219` | **`[5, 6]`** | **PASS** |
+| `09_vertical_phone_1080x1920_cut_f5.mp4` (`1080×1920`) | `5` | `1.7281` | `2.2815` | **`[5, 6]`** | **PASS** |
+
 ### What Changed in `v0.2.0` (Self-Audit & Hardening)
 - **Unbiased `ViabilitySDF` math:** fixed `directional_eikonal_loss` to target `||g|| = 1.0` on unbounded `raw_sdf` logits (detached `s`), switched `BCEWithLogits` to `raw_sdf`, replaced static `0.85` quantile with an **adaptive MAD outlier threshold**, and added finite-sample `ceil((n+1)(1-alpha))/n` split-conformal calibration.
 - **Zero inference autograd leak:** captured `torch.is_grad_enabled()` before `enable_grad()` in `SymplecticPredictor._grad_v`.
@@ -125,7 +140,7 @@ Add these 7 lines to your `mcp_config.json` (requires Node.js `>= 22.18` + local
 }
 ```
 
-Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). Place personal photos/videos you want to test locally in `jepa/local_media/` (gitignored via `.gitignore`) and pass those paths to `jepa_analyze_media`. See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
+Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). Place personal photos/videos you want to test locally in `jepa/local_media/` (gitignored via `.gitignore`) and pass those paths to `jepa_analyze_media` (or verify directly in Python via `uv run python -c "from jepa_core.live_qa import analyze_media; print(analyze_media(['local_media/clip.mp4']))"`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
 
 ### Repository Structure
 - `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`)
