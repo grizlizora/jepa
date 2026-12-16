@@ -10,6 +10,8 @@ import time
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from jepa_core.live_qa import LiveQaDaemon, WorldSession, run_reality_gate
 
 
@@ -88,3 +90,9 @@ def test_daemon_unix_socket_and_reality_gate() -> None:
     assert gate["total_violations"] == 0
     assert gate["sha256_immutable"] is True
     assert gate["elapsed_sec"] < 15.0
+
+
+def test_cube3d_raw_action_validates_action_dim() -> None:
+    sess = WorldSession("cube3d", seed=42, prefer_device="cpu")
+    with pytest.raises(ValueError, match="Expected action len 3"):
+        sess.raw_action([1.0, 0.0])

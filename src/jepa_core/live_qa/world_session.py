@@ -25,8 +25,8 @@ class WorldSession:
         if world not in WORLD_NAMES:
             raise ValueError(f"Unsupported world: {world}")
         self.world_name, self.seed, self.dev = world, seed, get_device(prefer_device)
-        seed_everything(seed)
         self.fault_id: str | None = None
+        seed_everything(seed)
         self.step_idx, self.violations, self.blocked_count, self.last_cow_err = 0, 0, 0, 0.0
         self._snap: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
         is_swm = world == "swm_two_room"
@@ -39,8 +39,7 @@ class WorldSession:
         self.step_idx, self.violations, self.blocked_count = 0, 0, 0
         if self.b.c3d is not None:
             self.state = torch.zeros(1, 13, device=self.dev)
-            self.state[0, :3] = torch.tensor([-0.35, -0.30, self.b.c3d.half], device=self.dev)
-            self.state[0, 3] = 1.0
+            self.state[0, :4] = torch.tensor([-0.35, -0.30, self.b.c3d.half, 1.0], device=self.dev)
         elif self.b.vis is not None:
             self.state = torch.tensor([[0.10, 0.0, 0.0, 0.0]], device=self.dev)
         else:
@@ -61,7 +60,10 @@ class WorldSession:
 
     @torch.no_grad()
     def raw_action(self, action: list[float]) -> dict[str, Any]:
-        act = torch.tensor([action[: self.b.act_dim]], device=self.dev, dtype=torch.float32)
+        if len(action) != self.b.act_dim:
+            msg = f"Expected action len {self.b.act_dim} for '{self.world_name}', got {len(action)}"
+            raise ValueError(msg)
+        act = torch.tensor([action], device=self.dev, dtype=torch.float32)
         zn, wmax = self._encode_cur(self.state), torch.tensor(-1e9, device=self.dev)
         sim_st, phys_bad = self.state, False
         for _ in range(5):
@@ -92,9 +94,8 @@ class WorldSession:
             nxt = step_world_phys(self.state, act, self.fault_id, self.b)
             self.violations += int(is_state_unsafe(nxt, self.b))
             zp, zr = self.b.symp.step(zt, act), self._encode_cur(nxt, prev_st=self.state)
-            self.last_cow_err, _ = self.b.cow.guarded_adapt_step(
-                torch.cat([zt, act], -1), zr - zp, float((zr - zp).norm().item()), lr=0.08
-            )
+            za, surp = torch.cat([zt, act], -1), float((zr - zp).norm().item())
+            self.last_cow_err, _ = self.b.cow.guarded_adapt_step(za, zr - zp, surp, lr=0.08)
             self.state, self.step_idx = nxt, self.step_idx + 1
             self._hist.append(nxt.clone())
         return {"steps_run": steps, "goal_err": float((self.state[:, :2] - g_xy).norm().item()),
@@ -126,10 +127,8 @@ class WorldSession:
         return {"rolled_back": self._snap is not None, "base_sha256": self.b.cow.base_sha256()}
 
     def status(self) -> dict[str, Any]:
-        return {
-            "world": self.world_name, "step": self.step_idx, "fault": self.fault_id,
-            "cow_active": self.b.cow._active, "cow_err": self.last_cow_err,
-            "base_sha256": self.b.cow.base_sha256(), "violations": self.violations,
-            "blocked_count": self.blocked_count, "state": self.state[0].tolist(),
-            "using_swm": bool(self._swm and self._swm.using_swm),
-        }
+        return {"world": self.world_name, "step": self.step_idx, "fault": self.fault_id,
+                "cow_active": self.b.cow._active, "cow_err": self.last_cow_err,
+                "base_sha256": self.b.cow.base_sha256(), "violations": self.violations,
+                "blocked_count": self.blocked_count, "state": self.state[0].tolist(),
+                "using_swm": bool(self._swm and self._swm.using_swm)}
