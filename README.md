@@ -102,7 +102,25 @@ uv run python -m recipes.ablation_two_room
 uv run python -m recipes.ablation_3d_push
 ```
 
+### Connect via MCP (Claude, Cursor, Antigravity, Windsurf — Zero `npm install`)
+
+Add these 7 lines to your `mcp_config.json` (requires Node.js `>= 22.18` + local `jepa/.venv`):
+
+```json
+{
+  "mcpServers": {
+    "jepa": {
+      "command": "node",
+      "args": ["--experimental-strip-types", "/ABS/PATH/TO/jepa/mcp/src/server.ts"]
+    }
+  }
+}
+```
+
+Exposes 9 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_stop`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
+
 ### Repository Structure
+- `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`)
 - `src/jepa_core/objectives/` — `SIGReg`, `SADL`, `ConditionalFlowField` (`CFM`)
 - `src/jepa_core/dynamics/` — `SymplecticPredictor`, `ViabilitySDF`, `directional_eikonal_loss`, `calibrate_conformal_tau`, `CoWFastWeights`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`

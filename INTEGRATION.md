@@ -160,7 +160,26 @@ assert cow.base_sha256() == base_hash
 
 ---
 
-## Recipe 3: LLM / Agentic Tool Control (`jepa_core.live_qa.daemon`)
+## Recipe 3: LLM / Agentic Tool Control (Native MCP `stdio` JSON-RPC 2.0)
+
+### Option A — Plug-and-Play MCP Server (Recommended, Zero `npm install`)
+
+Any MCP-compatible client (**Claude Desktop, Claude Code, Cursor, Antigravity, Windsurf**) can connect directly to `jepa/mcp/src/server.ts` using standard `stdio` JSON-RPC 2.0:
+
+```json
+{
+  "mcpServers": {
+    "jepa": {
+      "command": "node",
+      "args": ["--experimental-strip-types", "/ABS/PATH/TO/jepa/mcp/src/server.ts"]
+    }
+  }
+}
+```
+
+It auto-spawns `jepa_core.live_qa.daemon` over a Unix socket and exposes all 9 JEPA tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_stop`), verified by `node --experimental-strip-types --test mcp/test/mcp-server.test.ts`.
+
+### Option B — Direct Unix-Socket JSON-Line RPC (Custom Python Agents)
 
 When an LLM acts as a high-level commander (translating user instructions into goals/subgoals), keep continuous physics and safety enforcement inside the JEPA daemon over a Unix domain socket (1 JSON-line request → 1 JSON-line response per connection):
 
