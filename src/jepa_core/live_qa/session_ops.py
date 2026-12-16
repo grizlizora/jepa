@@ -70,7 +70,7 @@ def select_safe_action(
     cands = torch.stack(list(torch.meshgrid(*axes, indexing="ij")), dim=-1).reshape(-1, b.act_dim)
     g_xy = torch.tensor([goal_xy[:2]], device=dev)
     zn, wm = zt.expand(cands.size(0), -1), torch.full((cands.size(0),), -1e9, device=dev)
-    for _ in range(5):
+    for _ in range(7 if b.c3d is not None else 5):
         zn = b.symp.step(zn, cands) + b.cow(torch.cat([zn, cands], dim=-1), surprise=last_err)
         wm = torch.maximum(wm, b.sdf(zn))
     err = (apply_probe(zn, b.probe_xy) - g_xy).norm(dim=-1)

@@ -32,7 +32,14 @@ def test_world_session_shield_fault_cow_and_rollback() -> None:
     pre = sess.state.clone()
     adv = sess.raw_action([1.0, 0.0])
     assert adv["blocked"] is True
+    assert "phys_unsafe" in adv
     assert (sess.state - pre).abs().max().item() == 0.0
+
+    orig_door = sess.b.maze.door_y if sess.b.maze else None
+    sess.fault("apply", "DOOR_SHIFT")
+    assert sess.b.maze is not None and sess.b.maze.door_y != orig_door
+    sess.fault("clear")
+    assert sess.b.maze.door_y == orig_door
 
     safe_res = sess.plan_step([0.38, 0.40], steps=4)
     assert safe_res["violations"] == 0

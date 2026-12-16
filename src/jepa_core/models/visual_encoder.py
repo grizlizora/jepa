@@ -1,4 +1,4 @@
-"""Temporal Conv2d + SpatialSoftmax encoder for 64x64 RGB frames (no LayerNorm before z)."""
+"""Temporal Conv2d + dynamic SpatialSoftmax encoder for arbitrary RGB frame resolutions."""
 
 from __future__ import annotations
 
@@ -10,9 +10,16 @@ from jepa_core.contracts import assert_btd
 from jepa_core.registry import ENCODERS
 
 
+def _spatial_grid(h: int, w: int, device: torch.device, dtype: torch.dtype) -> torch.Tensor:
+    ys = torch.linspace(-1.0, 1.0, h, device=device, dtype=dtype)
+    xs = torch.linspace(-1.0, 1.0, w, device=device, dtype=dtype)
+    gy, gx = torch.meshgrid(ys, xs, indexing="ij")
+    return torch.stack([gx, gy], dim=-1).reshape(h * w, 2)
+
+
 @ENCODERS.register("visual_conv")
 class VisualConvEncoder(nn.Module):
-    """Strided Conv2d + SpatialSoftmax mapping [B, C, 64, 64] or [B, T, C, 64, 64] -> (h, z)."""
+    """Strided Conv2d + dynamic SpatialSoftmax mapping [B, C, H, W] / [B, T, C, H, W]."""
 
     def __init__(
         self,
@@ -32,17 +39,15 @@ class VisualConvEncoder(nn.Module):
             nn.Conv2d(32, 32, kernel_size=4, stride=2, padding=1),
             nn.SiLU(),
         )
-        grid_1d = torch.linspace(-1.0, 1.0, 8)
-        gy, gx = torch.meshgrid(grid_1d, grid_1d, indexing="ij")
-        self.grid: torch.Tensor
-        self.register_buffer("grid", torch.stack([gx, gy], dim=-1).reshape(64, 2))
         self.fc_h = nn.Sequential(nn.Linear(32 * 2, hidden_dim), nn.SiLU())
         self.proj = nn.Linear(hidden_dim, latent_dim)
 
     def _encode_flat(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        feat = self.conv(x)  # [N, 32, 8, 8]
-        prob = F.softmax(feat.reshape(feat.size(0), 32, 64), dim=-1)
-        xy = (prob @ self.grid).reshape(feat.size(0), 64)
+        feat = self.conv(x)
+        n, c, fh, fw = feat.shape
+        grid = _spatial_grid(fh, fw, feat.device, feat.dtype)
+        prob = F.softmax(feat.reshape(n, c, fh * fw), dim=-1)
+        xy = (prob @ grid).reshape(n, c * 2)
         h = self.fc_h(xy)
         return h, self.proj(h)
 

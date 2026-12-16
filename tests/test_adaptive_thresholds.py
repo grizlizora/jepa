@@ -29,18 +29,23 @@ def test_self_supervised_sdf_scale_invariance() -> None:
         gnorm = float(torch.stack([g.square().sum() for g in grads]).sum().sqrt().item())
         assert 1e-3 < gnorm < 100.0
         losses.append(float(loss.item()))
-    # Loss stays bounded and non-degenerate across 200x scale jump
+    # Loss stays bounded across 200x scale jump and handles all-safe uniform residuals via MAD
     assert max(losses) < 5.0
+    uniform_loss = self_supervised_sdf_loss(ViabilitySDF(state_dim=8), base_z, torch.zeros(64))
+    assert torch.isfinite(uniform_loss)
 
 
 def test_conformal_tau_bounds_false_rejections() -> None:
     torch.manual_seed(23)
     sdf = ViabilitySDF(state_dim=6)
-    z_val = torch.randn(200, 6)
-    tau = calibrate_conformal_tau(sdf, z_val, alpha=0.05)
+    z_cal = torch.randn(200, 6)
+    z_test = torch.randn(2000, 6)
+    tau = calibrate_conformal_tau(sdf, z_cal, alpha=0.05)
     with torch.no_grad():
-        rejected_rate = float((~ViabilitySDF.is_safe(sdf(z_val), tau)).float().mean().item())
-    assert rejected_rate <= 0.05 + 1e-6
+        cal_rej = float((~ViabilitySDF.is_safe(sdf(z_cal), tau)).float().mean().item())
+        test_rej = float((~ViabilitySDF.is_safe(sdf(z_test), tau)).float().mean().item())
+    assert cal_rej <= 0.05 + 1e-6
+    assert test_rej <= 0.05 + 0.03
 
 
 def test_cow_zero_churn_hysteresis_and_damped_rejection() -> None:

@@ -1,4 +1,4 @@
-"""ExAbs Hierarchical Subgoal Planner (macro waypoints + multi-step CEM Shield)."""
+"""ExAbs Hierarchical Subgoal Planner (act_dim-agnostic waypoints + continuous CEM Shield)."""
 
 from __future__ import annotations
 
@@ -14,7 +14,7 @@ from jepa_core.registry import PLANNERS
 
 @PLANNERS.register("exabs_hierarchical")
 class ExAbsHierarchicalPlanner:
-    """Two-level ExAbs planner: safe q-graph waypoints + 2-chunk safe CEM executor."""
+    """Two-level ExAbs planner: safe q-graph waypoints + act_dim-agnostic 2-chunk CEM executor."""
 
     def __init__(
         self,
@@ -26,6 +26,7 @@ class ExAbsHierarchicalPlanner:
         lookahead: int = 4,
     ) -> None:
         self.executor = ShieldedPlanner(actor, sdf, tau_max=tau_max)
+        self.act_dim = actor.mean_head.out_features
         self.sdf, self.step_fn = sdf, step_fn
         self.tau_max, self.macro_steps, self.lookahead = tau_max, macro_steps, lookahead
 
@@ -49,7 +50,7 @@ class ExAbsHierarchicalPlanner:
         waypoints[:, -1] = z_goal
         for i in range(b):
             cur_z = z_0[i : i + 1].expand(num_cands, -1)
-            acts_seq = torch.rand(num_cands, num_waypoints, 2, device=dev) * 2.0 - 1.0
+            acts_seq = torch.rand(num_cands, num_waypoints, self.act_dim, device=dev) * 2.0 - 1.0
             z, pen = cur_z, torch.zeros(num_cands, device=dev)
             traj_wps = [cur_z for _ in range(num_waypoints)]
             for m in range(num_waypoints):
@@ -71,37 +72,53 @@ class ExAbsHierarchicalPlanner:
         prev_act: torch.Tensor,
         wp_idx: torch.Tensor,
         advance_tol: float = 0.25,
+        num_cands: int = 64,
     ) -> tuple[torch.Tensor, torch.Tensor, bool]:
-        """Track active q-subgoal with vectorized 2-chunk 81-pair safe CEM rollout."""
+        """Track active q-subgoal with act_dim-agnostic 2-chunk safe CEM rollout."""
         b, d = z_t.shape
-        dev, q_dim = z_t.device, d // 2
+        dev, q_dim, act_dim = z_t.device, d // 2, prev_act.size(-1)
         max_idx = waypoints.size(1) - 1
         targets = waypoints[torch.arange(b, device=dev), wp_idx.clamp(max=max_idx)]
         dq_cur = (z_t[:, :q_dim] - targets[:, :q_dim]).norm(dim=-1)
         next_idx = torch.where((dq_cur < advance_tol) & (wp_idx < max_idx), wp_idx + 1, wp_idx)
         targets = waypoints[torch.arange(b, device=dev), next_idx.clamp(max=max_idx)]
-        grid = torch.tensor(
-            [[-1, -1], [-1, 0], [-1, 1], [0, -1], [0, 0], [0, 1], [1, -1], [1, 0], [1, 1]],
-            device=dev,
-            dtype=z_t.dtype,
-        )
-        pair = torch.stack(
-            torch.meshgrid(torch.arange(9, device=dev), torch.arange(9, device=dev), indexing="ij"),
-            dim=-1,
-        ).reshape(-1, 2)
-        cands = torch.stack([grid[pair[:, 0]], grid[pair[:, 1]]], dim=1)
-        cur = z_t.unsqueeze(1).expand(b, 81, d).reshape(-1, d)
-        safe = torch.ones(b * 81, dtype=torch.bool, device=dev)
-        for ch in range(2):
-            a_ch = cands[:, ch].unsqueeze(0).expand(b, 81, 2).reshape(-1, 2)
-            for _ in range(self.lookahead):
-                cur = self.step_fn(cur, a_ch)
-                safe &= ViabilitySDF.is_safe(self.sdf(mask_momentum(cur, q_dim)), self.tau_max)
-        tgt_q = targets[:, :q_dim].unsqueeze(1).expand(b, 81, q_dim).reshape(-1, q_dim)
-        dist = (cur[:, :q_dim] - tgt_q).norm(dim=-1).view(b, 81)
-        dist = dist.masked_fill(~safe.view(b, 81), float("inf"))
-        best_a = cands[dist.argmin(dim=-1), 0]
-        no_safe = ~safe.view(b, 81).any(dim=-1)
-        if no_safe.any():
-            best_a[no_safe] = (-0.5 * prev_act[no_safe].clamp(-1.0, 1.0))
-        return best_a, next_idx, bool(no_safe.any().item())
+        a_mu, a_lstd = self.executor.actor(z_t, targets - z_t, prev_act)
+        mean = a_mu.unsqueeze(1).expand(b, 2, act_dim).clone()
+        std = a_lstd.exp().clamp(min=0.35).unsqueeze(1).expand(b, 2, act_dim).clone()
+        best_a = (-0.5 * prev_act).clamp(-1.0, 1.0)
+        no_safe_any = False
+        half_c = num_cands // 2
+        for it in range(2):
+            eps_n = torch.randn(b, half_c, 2, act_dim, device=dev)
+            loc = mean.unsqueeze(1) + std.unsqueeze(1) * eps_n
+            unif = torch.rand(b, num_cands - half_c, 2, act_dim, device=dev) * 2.0 - 1.0
+            cands = torch.cat([loc, unif], dim=1).clamp(-1.0, 1.0)
+            if it == 0:
+                cands[:, 0] = mean
+            cur = z_t.unsqueeze(1).expand(b, num_cands, d).reshape(-1, d)
+            safe = torch.ones(b * num_cands, dtype=torch.bool, device=dev)
+            for ch in range(2):
+                a_ch = cands[:, :, ch].reshape(-1, act_dim)
+                for _ in range(self.lookahead):
+                    cur = self.step_fn(cur, a_ch)
+                    safe &= ViabilitySDF.is_safe(self.sdf(mask_momentum(cur, q_dim)), self.tau_max)
+            tgt_q = targets[:, :q_dim].unsqueeze(1).expand(b, num_cands, q_dim).reshape(-1, q_dim)
+            dist = (cur[:, :q_dim] - tgt_q).norm(dim=-1).view(b, num_cands)
+            sf_b = safe.view(b, num_cands)
+            cost = dist.masked_fill(~sf_b, float("inf"))
+            if it == 0:
+                ok0 = sf_b.any(dim=-1)
+                idx0 = cost.masked_fill(~ok0.unsqueeze(-1), 0.0).topk(
+                    min(8, num_cands), dim=-1, largest=False
+                ).indices
+                e_idx = idx0[..., None, None].expand(-1, -1, 2, act_dim)
+                elite = cands.gather(1, e_idx)
+                m0 = ok0.view(b, 1, 1)
+                mean = torch.where(m0, elite.mean(dim=1), mean)
+                std = torch.where(m0, elite.std(dim=1).clamp_min(0.1), std)
+            elif it == 1:
+                ok = sf_b.any(dim=-1)
+                picked = cands[torch.arange(b, device=dev), cost.argmin(dim=-1), 0]
+                best_a = torch.where(ok.unsqueeze(-1), picked, best_a)
+                no_safe_any = bool((~ok).any().item())
+        return best_a, next_idx, no_safe_any

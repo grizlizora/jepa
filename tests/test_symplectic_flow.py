@@ -16,6 +16,9 @@ def test_symplectic_adaptive_depth_and_20_step_bounded_drift() -> None:
     assert pred.adaptive_steps(torch.tensor(1.0)) == 4
     z0 = torch.randn(16, 8)
     acts = torch.zeros(16, 20, 2)
+    with torch.no_grad():
+        no_grad_step = pred.step(z0, acts[:, 0])
+    assert no_grad_step.grad_fn is None
     traj = pred.rollout(z0, acts, surprise=torch.tensor(0.5))
     assert traj.shape == (16, 20, 8)
     assert torch.isfinite(traj).all()
@@ -38,6 +41,7 @@ def test_flow_matching_captures_bimodal_futures_without_averaging() -> None:
         loss.backward()
         opt.step()
     samples = field.sample(torch.zeros(64, 2), torch.zeros(64, 2), steps=12)
-    # Samples should spread away from mode-average (0, 0) toward +/- 2
+    # Samples should capture BOTH +2 and -2 modes, never collapse or average to (0, 0)
+    assert (samples[:, 1] > 1.0).any() and (samples[:, 1] < -1.0).any()
     assert float(samples[:, 1].abs().mean().item()) > 1.0
     assert float(F.mse_loss(samples[:, 0], torch.zeros(64)).item()) < 0.5

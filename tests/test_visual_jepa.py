@@ -24,6 +24,9 @@ def test_visual_renderer_and_encoder_determinism() -> None:
     enc = VisualConvEncoder(in_channels=6, hidden_dim=32, latent_dim=16)
     h, z = enc(imgs1)
     assert h.shape == (4, 7, 32) and z.shape == (4, 7, 16)
+    for res_hw in (32, 96):
+        h_r, z_r = enc(torch.randn(2, 3, 6, res_hw, res_hw))
+        assert h_r.shape == (2, 3, 32) and z_r.shape == (2, 3, 16)
 
 
 def test_directional_eikonal_has_zero_second_order_graph() -> None:

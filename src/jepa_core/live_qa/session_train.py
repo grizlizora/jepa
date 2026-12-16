@@ -49,11 +49,11 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
     lat, act_dim = (16, 3) if c3d is not None else (12, 2)
     if vis is not None:
         obs_in, acts, traj, _ = vis.rollout_visual(
-            18, horizon=8, frame_stack=2, seed=seed, device=dev
+            24, horizon=10, frame_stack=2, occlusion_frames=(3, 5), seed=seed, device=dev
         )
         enc: nn.Module = VisualConvEncoder(in_channels=6, latent_dim=lat).to(dev)
     elif c3d is not None:
-        traj, acts, _ = c3d.rollout(48, horizon=18, seed=seed, device=dev)
+        traj, acts, _ = c3d.rollout(48, horizon=20, seed=seed, device=dev)
         enc, obs_in = MlpEnc(13, 48, lat).to(dev), traj
     else:
         assert maze is not None
@@ -68,7 +68,7 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         if cow.base.bias is not None:
             cow.base.bias.zero_()
     sig, q_dim = SIGReg(knots=17, num_proj=96).to(dev), lat // 2
-    n_dyn_steps = 85 if c3d is not None else 55
+    n_dyn_steps = 95 if c3d is not None else 55
     opt = torch.optim.Adam(list(enc.parameters()) + list(symp.parameters()), lr=6e-3)
     for _ in range(n_dyn_steps):
         opt.zero_grad()
@@ -85,11 +85,19 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         same = (acts[:, 1:] - acts[:, :-1]).abs().max(-1).values < 1e-4
         cos = F.cosine_similarity(z_tr[:, 1:-1] - z_tr[:, :-2], z_tr[:, 2:] - z_tr[:, 1:-1], -1)
         rev = torch.where(same, 1.0 - cos, torch.zeros_like(cos))
-        cln_mask = ~((rev > 0.08).cumsum(dim=1) > 0)
         step_err = (symp.step(z_tr[:, :-1], acts)[:, :-1] - z_tr[:, 1:-1]).norm(dim=-1)
+        if not same.any():
+            med = step_err.median()
+            mad = (step_err - med).abs().median().clamp_min(1e-6)
+            cln_mask = step_err <= med + 1.5 * 1.4826 * mad
+            hm = (step_err > med + 1.5 * 1.4826 * mad).reshape(-1)
+        else:
+            cln_mask = ~((rev > 0.08).cumsum(dim=1) > 0)
+            hm = (rev >= torch.quantile(rev[same], 0.86)).reshape(-1)
         cow.calibrate_gate(step_err[cln_mask] if cln_mask.any() else step_err, k_std=1.2)
-        hm = (rev >= torch.quantile(rev[same], 0.86) if same.any() else rev > 0.2).reshape(-1)
         z_hit = torch.cat([z_tr[:, 1:-1].reshape(-1, lat)[hm], z_tr[:, 2:].reshape(-1, lat)[hm]], 0)
+        if z_hit.size(0) == 0:
+            z_hit = z_tr[:, 1:-1].reshape(-1, lat) + 0.6 * z_tr.std(dim=(0, 1)).clamp_min(1e-2)
         z_cln = z_tr[:, 1:-1][cln_mask]
         sx = torch.cat([z_cln, z_hit], 0)
         ones = torch.ones(z_hit.size(0), device=dev)
@@ -103,7 +111,7 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         (bce + 0.01 * directional_eikonal_loss(sdf, sx)).backward()
         sopt.step()
     with torch.no_grad():
-        tau_max = calibrate_conformal_tau(sdf, z_cln, alpha=0.25 if c3d is not None else 0.20)
+        tau_max = calibrate_conformal_tau(sdf, z_cln, alpha=0.35 if c3d is not None else 0.20)
     return SessionBundle(
         c3d=c3d, vis=vis, maze=maze, enc=enc, symp=symp, sdf=sdf,
         cow=cow, probe_xy=pxy, probe_q=pq, tau_max=tau_max, act_dim=act_dim,

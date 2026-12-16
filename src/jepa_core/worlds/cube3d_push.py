@@ -49,17 +49,20 @@ class Cube3DPushWorld:
         inert = torch.tensor(self._inertia, device=state.device, dtype=state.dtype)
         gyro = torch.linalg.cross(om, om * inert, dim=-1)
         r_mat = quat_to_rot(quat)
-        spring = torch.stack([r_mat[..., 2, 1], -r_mat[..., 2, 0], torch.zeros_like(fx)], -1) * 1.8
+        tilt = tilt_angle(quat)
+        excess = torch.relu(tilt - self.tilt_limit)
+        sg = (1.8 * (1.0 - 2.4 * excess / self.tilt_limit)).unsqueeze(-1)
+        spring = torch.stack([r_mat[..., 2, 1], -r_mat[..., 2, 0], torch.zeros_like(fx)], -1) * sg
         next_om = (1.0 - 2.2 * self.dt) * om + self.dt * (tau - gyro - spring) / inert
         raw_p = pos + self.dt * next_vel
+        w_pen = torch.relu(raw_p[..., :2].abs() - 0.95) * raw_p[..., :2].sign()
+        drag = 1.0 + 18.0 * excess.unsqueeze(-1)
+        w_f = torch.cat([2.5 * w_pen, torch.zeros_like(fx).unsqueeze(-1)], dim=-1)
+        next_vel = next_vel / drag - w_f
         next_pos = torch.cat(
             [raw_p[..., :2].clamp(-1.0, 1.0), torch.full_like(raw_p[..., 2:3], self.half)], dim=-1
         )
         next_quat = quat_normalize(quat_mul(quat_exp(next_om * self.dt), quat))
-        cand = torch.cat([next_pos, next_quat, next_vel, next_om], dim=-1)
-        hit = (self.signed_distance(cand) > 0.0).unsqueeze(-1)
-        next_vel = torch.where(hit, 0.1 * next_vel, next_vel)
-        next_om = torch.where(hit, -0.3 * next_om, next_om)
         return torch.cat([next_pos, next_quat, next_vel, next_om], dim=-1)
 
     def rollout(

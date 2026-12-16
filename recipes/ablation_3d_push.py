@@ -17,7 +17,6 @@ from jepa_core.dynamics import (
 )
 from jepa_core.objectives import SADL, ConditionalFlowField, SIGReg, cfm_loss
 from jepa_core.worlds import Cube3DPushWorld
-from recipes.ablation_eval import Encoder
 from recipes.push3d_eval import ResidualEncoder3D, eval_3d_push
 
 
@@ -34,7 +33,7 @@ def _train_baseline_3d(
     acts: torch.Tensor,
     dev: torch.device,
 ) -> dict[str, float]:
-    enc = Encoder(13, 32, cfg.latent_dim).to(dev)
+    enc = ResidualEncoder3D(13, cfg.hidden_dim, cfg.latent_dim).to(dev)
     mlp = nn.Sequential(
         nn.Linear(cfg.latent_dim + 3, 64), nn.SiLU(), nn.Linear(64, cfg.latent_dim)
     ).to(dev)
@@ -85,7 +84,7 @@ def _train_hybrid_3d(
     with torch.no_grad():
         z_tr = enc(traj)[1]
         rev, same_a = _reversal_score(z_tr, acts)
-        hm = (rev >= torch.quantile(rev[same_a], 0.88)).reshape(-1)
+        hm = (rev >= torch.quantile(rev[same_a], 0.86)).reshape(-1)
         z_pre = z_tr[:, 1:-1].reshape(-1, cfg.latent_dim)[hm]
         z_nxt = z_tr[:, 2:].reshape(-1, cfg.latent_dim)[hm]
         z_hit = torch.cat([z_pre, z_nxt], dim=0)
@@ -106,12 +105,12 @@ def _train_hybrid_3d(
         zv = enc(v_traj)[1]
         v_rev, _ = _reversal_score(zv, v_acts)
         clean_zv = zv[:, 1:-1][~((v_rev > 0.08).cumsum(dim=1) > 0)]
-        tau_max = calibrate_conformal_tau(sdf, clean_zv, alpha=0.25)
+        tau_max = calibrate_conformal_tau(sdf, clean_zv, alpha=0.20)
     return eval_3d_push(world, enc, symp, z_tr, traj, sdf=sdf, tau_max=tau_max, dev=dev)
 
 
 def run_3d_push_ablation(
-    steps: int = 90, batch_size: int = 64, prefer_device: str | None = None
+    steps: int = 110, batch_size: int = 64, prefer_device: str | None = None
 ) -> dict[str, dict[str, float]]:
     """Run deterministic 3D SO(3) & contact-push Baseline vs Hybrid ablation."""
     cfg = ToyConfig(
