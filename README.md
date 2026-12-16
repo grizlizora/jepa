@@ -2,7 +2,7 @@
 
 **Axiom-Breaking World Model Architecture: Symplectic Control-Affine Dynamics, Self-Supervised 4D Manifold Barrier (`State-SDF`), Fail-Closed Shield, CoW Fast Weights, and 3D `SO(3)` Planning**
 
-**License:** [MIT](LICENSE) · **Author:** Roman Vaida ([github.com/grizlizora](https://github.com/grizlizora))
+**License:** [MIT](LICENSE) · **Integration Guide:** [INTEGRATION.md](INTEGRATION.md) · **Author:** Roman Vaida ([github.com/grizlizora](https://github.com/grizlizora))
 
 ---
 
