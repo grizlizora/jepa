@@ -8,3 +8,5 @@ __pycache__/
 .ruff_cache/
 dist/
 build/
+.DS_Store
+local_media/

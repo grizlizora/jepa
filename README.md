@@ -15,7 +15,7 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible trajectories.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical validity boundary, leading to wall collisions, boundary violations, or 3D tipping.
 
-Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`50` `.py` files, `3,641` lines total, `<= 135L` per file).
+Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`54` `.py` files, `4,057` lines total, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
 
 ---
 
@@ -79,7 +79,12 @@ All metrics below were measured directly from deterministic `uv run` executions 
 - **Resolution- & action-dim-agnostic core:** `VisualConvEncoder` computes its `SpatialSoftmax` grid dynamically for any `(H, W)`; `ExAbsHierarchicalPlanner` uses `self.executor` + continuous `act_dim`-agnostic CEM (boosting `TwoRoom` success from `87.5%` → `100%`).
 - **Strict fairness & zero oracle crutches:** `ablation_3d_push` now gives `baseline` the exact same `ResidualEncoder3D(48)` and runs purely latent MPC (`z - z_goal`, no coordinate probes in planning); `eval_ice_adaptation` evaluates on a held-out split; `world_session.raw_action` blocks purely via neural `ViabilitySDF` (`w_val > tau_max`).
 
-> **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation). Scaling to raw real-world HD camera feeds requires pairing this core with a large pretrained visual backbone (e.g., `DINO` / `V-JEPA`) and domain training data.
+### What Changed in `v0.2.1` (Real Media Analyzer & Scale-Free Anomaly Gate, FIX #11–13)
+- **`jepa_analyze_media` (10th MCP tool):** Analyzes local photo sequences (`.png`, `.jpg`, `.webp`, `.pt`) and video files (`.mp4`, `.mov`, arbitrary resolution/aspect ratio via `ffmpeg`) using frozen `facebook/dinov2-small` (`uv sync --extra vision`) or offline `VisualConvEncoder` fallback, while preserving `source_num_frames`, `sampled_frame_indices`, and `source_anomaly_frames`.
+- **Scale-free Weber–Fechner + LOO MAD gate (`media_features.py`):** Replaced hardcoded absolute floors in `loo_inliers` with relative Leave-One-Out median/MAD + Weber–Fechner ratio (`> weber_ratio * max(med_t, 1e-6)`), avoiding false positives on static sensor noise, camera pan, or gradual lighting ramps while catching teleports, occlusions, and scene cuts (`12/12` on the external `dinov2-small` live QA matrix).
+- **Strict action-dim validation (`world_session.py`):** `raw_action` raises a clear `ValueError` on mismatched action vector dimensions before model execution.
+
+> **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
 
@@ -88,14 +93,17 @@ All metrics below were measured directly from deterministic `uv run` executions 
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (22 tests: anti-collapse, symplectic, CFM, shield, CoW, 64x64 RGB, TwoRoom, 3D SO(3), live_qa)
+# 1. Run full test suite (26 tests: anti-collapse, symplectic, CFM, shield, CoW, 64x64 RGB, TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
-# 2. Static checks (ruff + mypy across all 50 .py files)
+# 2. Static checks (ruff + mypy across all 54 .py files)
 uv run ruff check .
 uv run mypy src recipes tests
 
-# 3. Reproduce 1:1 ablations
+# 3. Verify stdio MCP server (Node.js >= 22.18)
+node --experimental-strip-types --test mcp/test/mcp-server.test.ts
+
+# 4. Reproduce 1:1 ablations
 uv run python -m recipes.ablation_toy_world
 uv run python -m recipes.ablation_visual
 uv run python -m recipes.ablation_two_room
@@ -117,7 +125,7 @@ Add these 7 lines to your `mcp_config.json` (requires Node.js `>= 22.18` + local
 }
 ```
 
-Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
+Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). Place personal photos/videos you want to test locally in `jepa/local_media/` (gitignored via `.gitignore`) and pass those paths to `jepa_analyze_media`. See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
 
 ### Repository Structure
 - `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`)
@@ -125,8 +133,8 @@ Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`
 - `src/jepa_core/dynamics/` — `SymplecticPredictor`, `ViabilitySDF`, `directional_eikonal_loss`, `calibrate_conformal_tau`, `CoWFastWeights`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
-- `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `22` deterministic tests
+- `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
+- `recipes/` & `tests/` — 1:1 ablation runners and `26` deterministic tests
 
 ---
 
