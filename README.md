@@ -111,6 +111,13 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **Reversibility-aware `ViabilitySDF` & pure-latent `live_qa` (`viability_sdf.py`, `session_ops.py`):** Added `reversibility_margin` and `irreversibility` fusion to `self_supervised_sdf_loss` (separating smooth irreversible cliffs from reversible jumps) and removed `apply_probe` from `select_safe_action`.
 - **Fair 1:1 latent MPC baselines & $O(K^2)$ Landmark `ExAbs` (`ablation_eval.py`, `two_room_eval.py`, `exabs_graph.py`):** Replaced straight-line PD baselines with latent MPC rollouts and added deterministic farthest-point landmark compression (`max_landmarks=128`) in `graph_subgoals`.
 
+### What Changed in `v0.3.1` (Multi-Sketch `SADL`, Anisotropic Mass $M^{-1}(q)$, Recipe-Wired `Flow` & `Reversibility`, Per-Sample Nonlinear `CoW` & Multi-Step Baselines)
+- **Multi-Sketch Ensemble `SADL` (`sadl.py`):** Added `num_sketches=4` independent Gaussian projections when `D > eff_k`, improving subspace coverage at small batch sizes (`B = 16`, `D = 4096`) while keeping $O(D)$ complexity and strict `L2` gradient isolation.
+- **State-dependent anisotropic inverse mass $M^{-1}(q)$ (`symplectic_nets.py`, `symplectic.py`):** Added `MassNet` (`0.2 + softplus(fc(q)) > 0`) to `SymplecticPredictor(anisotropic_mass=True)` (`q = q + sub_dt * M_inv(q) * p_half`) for configuration-dependent inertia.
+- **Recipe-wired `Flow CVaR` & `reversibility_margin` (`ablation_toy_world.py`, `ablation_eval.py`):** Wired trained `ConditionalFlowField` directly into `eval_planning_violation` and `reversibility_margin` directly into `self_supervised_sdf_loss` during training.
+- **Per-sample vector `gate()` & nonlinear `CoWFastLinear` (`cow_fast_weights.py`):** Added independent per-episode `[B, 1]` gating for vector surprises (zero cross-episode leakage) and nonlinear fast-weight residual adaptation (`nonlinear=True`) with immutable `base_sha256` and `Point-A/B` rollback.
+- **100% fair multi-step rollout baselines (`ablation_toy_world.py`, `ablation_visual.py`, `ablation_3d_push.py`):** Trained all baseline MLPs on the exact same multi-step rollout MSE objective as Hybrid.
+
 > **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
@@ -120,7 +127,7 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (33 tests: anti-collapse + 4096D sketched SADL, Port-Hamiltonian + J(q)^T F(a), Flow CVaR shield, Reversibility SDF, causal CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
+# 1. Run full test suite (36 tests: anti-collapse + 4096D multi-sketch SADL, Port-Hamiltonian + J(q)^T F(a) + M_inv(q), Flow CVaR shield, Reversibility SDF, per-sample nonlinear CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
 # 2. Static checks (ruff + mypy across all 55 .py files)
@@ -161,7 +168,7 @@ Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
 - `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `33` deterministic tests
+- `recipes/` & `tests/` — 1:1 ablation runners and `36` deterministic tests
 
 ---
 

@@ -8,13 +8,8 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
+from jepa_core import dynamics as dyn
 from jepa_core.contracts import ToyConfig, check_finite, get_device, seed_everything
-from jepa_core.dynamics import (
-    SymplecticPredictor,
-    ViabilitySDF,
-    calibrate_conformal_tau,
-    directional_eikonal_loss,
-)
 from jepa_core.objectives import SADL, ConditionalFlowField, SIGReg, cfm_loss
 from jepa_core.worlds import Cube3DPushWorld
 from recipes.push3d_eval import ResidualEncoder3D, eval_3d_push
@@ -27,11 +22,8 @@ def _reversal_score(z: torch.Tensor, acts: torch.Tensor) -> tuple[torch.Tensor, 
 
 
 def _train_baseline_3d(
-    world: Cube3DPushWorld,
-    cfg: ToyConfig,
-    traj: torch.Tensor,
-    acts: torch.Tensor,
-    dev: torch.device,
+    world: Cube3DPushWorld, cfg: ToyConfig, traj: torch.Tensor,
+    acts: torch.Tensor, dev: torch.device,
 ) -> dict[str, float]:
     enc = ResidualEncoder3D(13, cfg.hidden_dim, cfg.latent_dim).to(dev)
     mlp = nn.Sequential(
@@ -42,9 +34,15 @@ def _train_baseline_3d(
     for _ in range(cfg.train_steps):
         opt.zero_grad()
         _, z = enc(traj)
+        zt_d = z[:, 1:].detach()
         z_pred = z[:, :-1] + mlp(torch.cat([z[:, :-1], acts], dim=-1))
+        cur, preds = z[:, 0], []
+        for t in range(cfg.horizon):
+            cur = cur + mlp(torch.cat([cur, acts[:, t]], dim=-1))
+            preds.append(cur)
+        l_base = 4.0 * (F.mse_loss(z_pred, zt_d) + F.mse_loss(torch.stack(preds, 1), zt_d))
         sig_loss = cfg.lambda_sigreg * (sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1))
-        check_finite(F.mse_loss(z_pred, z[:, 1:].detach()) + sig_loss, "base_3d_loss").backward()
+        check_finite(l_base + sig_loss, "base_3d_loss").backward()
         opt.step()
     with torch.no_grad():
         z_tr = enc(traj)[1]
@@ -59,9 +57,11 @@ def _train_hybrid_3d(
     dev: torch.device,
 ) -> dict[str, float]:
     enc = ResidualEncoder3D(13, cfg.hidden_dim, cfg.latent_dim).to(dev)
-    symp = SymplecticPredictor(cfg.latent_dim, 3, cfg.dt, cfg.k_max, nonlinear_act=True).to(dev)
+    symp = dyn.SymplecticPredictor(
+        cfg.latent_dim, 3, cfg.dt, cfg.k_max, nonlinear_act=True
+    ).to(dev)
     flow = ConditionalFlowField(cfg.latent_dim, 3, hidden_dim=48).to(dev)
-    sdf = ViabilitySDF(cfg.latent_dim, cfg.sdf_alpha).to(dev)
+    sdf = dyn.ViabilitySDF(cfg.latent_dim, cfg.sdf_alpha).to(dev)
     sigreg = SIGReg(cfg.knots, cfg.num_proj).to(dev)
     sadl = SADL(cfg.snr, cfg.ridge, cfg.sadl_alpha).to(dev)
     q_dim = cfg.latent_dim // 2
@@ -85,27 +85,24 @@ def _train_hybrid_3d(
         z_tr = enc(traj)[1]
         rev, same_a = _reversal_score(z_tr, acts)
         hm = (rev >= torch.quantile(rev[same_a], 0.86)).reshape(-1)
-        z_pre = z_tr[:, 1:-1].reshape(-1, cfg.latent_dim)[hm]
-        z_nxt = z_tr[:, 2:].reshape(-1, cfg.latent_dim)[hm]
-        z_hit = torch.cat([z_pre, z_nxt], dim=0)
+        z1, z2 = z_tr[:, 1:-1].reshape(-1, cfg.latent_dim)[hm], z_tr[:, 2:]
+        z_hit = torch.cat([z1, z2.reshape(-1, cfg.latent_dim)[hm]], dim=0)
         z_cln = z_tr[:, 1:-1][~((rev > 0.08).cumsum(dim=1) > 0)]
         sdf_x = torch.cat([z_cln, z_hit], dim=0)
-        lbl = torch.cat(
-            [torch.zeros(z_cln.size(0), device=dev), torch.ones(z_hit.size(0), device=dev)]
-        )
+        lbl = torch.cat([torch.zeros_like(z_cln[:, 0]), torch.ones_like(z_hit[:, 0])], dim=0)
         w_pos = ((1.0 - lbl).sum() / lbl.sum().clamp_min(1.0)).clamp(max=4.0)
     for _ in range(150):
         sdf_opt.zero_grad()
         wt = torch.where(lbl > 0.5, w_pos, 1.0)
         bce = F.binary_cross_entropy_with_logits(sdf.raw_sdf(sdf_x), lbl, weight=wt)
-        (bce + 0.01 * directional_eikonal_loss(sdf, sdf_x)).backward()
+        (bce + 0.01 * dyn.directional_eikonal_loss(sdf, sdf_x)).backward()
         sdf_opt.step()
     v_traj, v_acts, _ = world.rollout(24, horizon=20, seed=2000, device=dev)
     with torch.no_grad():
         zv = enc(v_traj)[1]
         v_rev, _ = _reversal_score(zv, v_acts)
         clean_zv = zv[:, 1:-1][~((v_rev > 0.08).cumsum(dim=1) > 0)]
-        tau_max = calibrate_conformal_tau(sdf, clean_zv, alpha=0.20)
+        tau_max = dyn.calibrate_conformal_tau(sdf, clean_zv, alpha=0.20)
     return eval_3d_push(world, enc, symp, z_tr, traj, sdf=sdf, tau_max=tau_max, dev=dev)
 
 

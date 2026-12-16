@@ -57,3 +57,21 @@ def test_sketched_sadl_high_dim_4096_linear_and_detects_collapse() -> None:
     g_h = torch.autograd.grad(l_healthy, h_healthy, retain_graph=True)[0]
     assert torch.isfinite(g_h).all()
     assert float(l_collapsed.item()) > float(l_healthy.item()) * 10.0
+
+
+def test_multi_sketch_sadl_b16_d4096_ensemble() -> None:
+    torch.manual_seed(19)
+    h_iso = torch.randn(16, 4096, requires_grad=True)
+    h_rank2 = (
+        torch.randn(16, 2) @ torch.ones(2, 4096) + 1e-4 * torch.randn(16, 4096)
+    ).requires_grad_(True)
+    z = torch.randn(16, 32, requires_grad=True)
+    sigreg = SIGReg(knots=17, num_proj=128)
+    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5, sketch_dim=64, num_sketches=4)
+    d_zero, d_z = sigreg(torch.zeros_like(z)), sigreg(z)
+
+    l_iso = sadl(h_iso, z, d_z, d_zero)
+    l_col = sadl(h_rank2, z, d_z, d_zero)
+    assert torch.isfinite(l_iso) and torch.isfinite(l_col)
+    assert check_grad_isolation(l_col, z)
+    assert float(l_col.item()) > float(l_iso.item()) * 5.0

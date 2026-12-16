@@ -120,3 +120,25 @@ def test_reversibility_aware_sdf_flags_smooth_cliff_and_keeps_reversible_jump_sa
     with torch.no_grad():
         assert float(sdf(z[-2:-1]).item()) > float(sdf(z[-1:]).item()) + 0.5
         assert float(sdf(z[-2:-1]).item()) > 0.0 and float(sdf(z[-1:]).item()) <= 0.0
+
+
+def test_cow_vector_gate_and_nonlinear_sin_adaptation() -> None:
+    torch.manual_seed(53)
+    cow = CoWFastLinear(in_features=4, out_features=4, rank=16, tau_gate=0.15, nonlinear=True)
+    sha0 = cow.base_sha256()
+    vg = cow.gate(torch.tensor([0.01, 0.90]))
+    assert vg.shape == (2, 1) and torch.allclose(vg.squeeze(-1), torch.tensor([0.0, 1.0]))
+    assert cow._active is False
+    x = torch.linspace(-2.5, 2.5, 64).unsqueeze(-1).repeat(1, 4)
+    target = cow.base(x) + 1.5 * torch.sin(1.8 * x)
+    with torch.no_grad():
+        x2 = x[:2]
+        out_clean = cow(x2, surprise=torch.tensor([0.01, 0.90]))
+        assert torch.allclose(out_clean[0], cow.base(x2)[0])
+        loss0 = float(torch.nn.functional.mse_loss(cow(x, surprise=0.90), target).item())
+    for _ in range(120):
+        cow.guarded_adapt_step(x, target, surprise=0.90, lr=0.15)
+    with torch.no_grad():
+        loss1 = float(torch.nn.functional.mse_loss(cow(x, surprise=0.90), target).item())
+    assert loss1 < loss0 * 0.25
+    assert cow.base_sha256() == sha0

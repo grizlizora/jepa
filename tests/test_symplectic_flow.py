@@ -91,3 +91,35 @@ def test_state_dependent_force_and_jump_gate() -> None:
     assert float((f1 - f2).norm().item()) > 1e-4
     out = symp.step(torch.randn(4, 6), torch.randn(4, 2))
     assert out.shape == (4, 6) and torch.isfinite(out).all()
+
+
+def test_anisotropic_mass_varies_with_q_and_learns_variable_inertia() -> None:
+    torch.manual_seed(37)
+    dt, steps = 0.2, 10
+    q = torch.rand(48, 2) * 3.0 - 1.5
+    p = torch.randn(48, 2) * 1.5
+    traj_list = [torch.cat([q, p], dim=-1)]
+    for _ in range(steps):
+        p = p - dt * 0.5 * q
+        q = q + dt * (0.4 + 0.6 * torch.cos(q)) * p
+        traj_list.append(torch.cat([q, p], dim=-1))
+    traj = torch.stack(traj_list, dim=1)
+    acts = torch.zeros(48, steps, 2)
+
+    losses: dict[bool, float] = {}
+    for aniso in (False, True):
+        m = SymplecticPredictor(
+            latent_dim=4, act_dim=2, dt=dt, k_max=1, dissipative=False, anisotropic_mass=aniso
+        )
+        m1, m2 = m.inv_mass(torch.zeros(1, 2)), m.inv_mass(torch.full((1, 2), 2.5))
+        assert (m1 > 0.0).all() and (m2 > 0.0).all()
+        if aniso:
+            assert float((m1 - m2).norm().item()) > 1e-3
+        opt = torch.optim.Adam(m.parameters(), lr=3e-2)
+        for _ in range(100):
+            opt.zero_grad()
+            F.mse_loss(m.rollout(traj[:, 0], acts), traj[:, 1:]).backward()
+            opt.step()
+        with torch.no_grad():
+            losses[aniso] = float(F.mse_loss(m.rollout(traj[:, 0], acts), traj[:, 1:]).item())
+    assert losses[True] < losses[False] * 0.5

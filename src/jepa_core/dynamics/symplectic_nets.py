@@ -7,6 +7,22 @@ import torch.nn.functional as F
 from torch import nn
 
 
+class MassNet(nn.Module):
+    """Positive diagonal inverse mass M_inv(q) = 0.2 + softplus(fc(q)) > 0."""
+
+    def __init__(self, q_dim: int, hidden_dim: int = 32) -> None:
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0x4D41 + q_dim)
+            self.fc1 = nn.Linear(q_dim, hidden_dim)
+            self.fc2 = nn.Linear(hidden_dim, q_dim)
+            nn.init.normal_(self.fc2.weight, std=0.01)
+            nn.init.constant_(self.fc2.bias, 0.203)
+
+    def forward(self, q: torch.Tensor) -> torch.Tensor:
+        return 0.2 + F.softplus(self.fc2(F.silu(self.fc1(q))))
+
+
 class DissipationNet(nn.Module):
     """Passive Port-Hamiltonian damping gamma(q, p) >= 0."""
 

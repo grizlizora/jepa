@@ -63,15 +63,21 @@ class SADL(nn.Module):
         alpha: float = 0.5,
         eps: float = 1e-6,
         sketch_dim: int | None = 64,
+        num_sketches: int = 4,
     ) -> None:
         super().__init__()
-        self.snr, self.ridge, self.alpha, self.eps, self.sketch_dim = (
-            snr,
-            ridge,
-            alpha,
-            eps,
-            sketch_dim,
+        self.snr, self.ridge, self.alpha, self.eps = snr, ridge, alpha, eps
+        self.sketch_dim, self.num_sketches = sketch_dim, max(1, num_sketches)
+
+    def _gap_sq(self, hs: torch.Tensor, zs: torch.Tensor, ratio: torch.Tensor) -> torch.Tensor:
+        supply = torch.minimum(
+            excitation_capacity(hs, self.snr, self.eps),
+            canonical_capacity(hs, zs, self.ridge, self.snr, self.eps),
         )
+        with torch.no_grad():
+            c_z = excitation_capacity(zs, self.snr, self.eps)
+            demand = ratio.clamp(0.0, 1.0).pow(1.0 - self.alpha) * c_z.pow(self.alpha)
+        return torch.relu(torch.log(demand + self.eps) - torch.log(supply + self.eps)).square()
 
     def forward(
         self, h: torch.Tensor, z: torch.Tensor, d_z: torch.Tensor, d_zero: torch.Tensor
@@ -79,19 +85,17 @@ class SADL(nn.Module):
         with fp32_context(h.device):
             hf = h.reshape(-1, h.size(-1)).float()
             zf = z.detach().reshape(-1, z.size(-1)).float()
+            with torch.no_grad():
+                ratio = 1.0 - d_z.detach().float() / d_zero.detach().float().clamp_min(self.eps)
             eff_k = (
                 min(self.sketch_dim, max(4, hf.size(0) // 2))
                 if self.sketch_dim is not None
                 else None
             )
-            hf, zf = _sketch(hf, eff_k), _sketch(zf, eff_k)
-            supply = torch.minimum(
-                excitation_capacity(hf, self.snr, self.eps),
-                canonical_capacity(hf, zf, self.ridge, self.snr, self.eps),
-            )
-            with torch.no_grad():
-                ratio = (1.0 - d_z.detach().float() / d_zero.detach().float().clamp_min(self.eps))
-                c_z = excitation_capacity(zf, self.snr, self.eps)
-                demand = ratio.clamp(0.0, 1.0).pow(1.0 - self.alpha) * c_z.pow(self.alpha)
-            gap = torch.relu(torch.log(demand + self.eps) - torch.log(supply + self.eps))
-            return gap.square()
+            if eff_k is not None and hf.size(1) > eff_k:
+                losses = [
+                    self._gap_sq(_sketch(hf, eff_k), _sketch(zf, eff_k), ratio)
+                    for _ in range(self.num_sketches)
+                ]
+                return torch.stack(losses).mean()
+            return self._gap_sq(hf, _sketch(zf, eff_k), ratio)

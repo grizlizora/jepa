@@ -7,14 +7,8 @@ import time
 import torch
 import torch.nn.functional as F
 
+from jepa_core import dynamics as dyn
 from jepa_core.contracts import ToyConfig, check_finite, get_device, seed_everything
-from jepa_core.dynamics import (
-    CoWFastLinear,
-    SymplecticPredictor,
-    ViabilitySDF,
-    calibrate_conformal_tau,
-    self_supervised_sdf_loss,
-)
 from jepa_core.eval import grad_norm_by_term, rankme, rollout_drift
 from jepa_core.objectives import SADL, ConditionalFlowField, SIGReg, cfm_loss
 from jepa_core.planners import IntentActionActor, ShieldedPlanner, intact_nll_loss
@@ -37,20 +31,16 @@ def _train_baseline(
         _, z = enc(traj)
         with torch.no_grad():
             bz = enc(bt)[1]
-        zp = mlp(torch.cat([z[:, :-1], acts], dim=-1))
         bp = mlp(torch.cat([bz[:, 0], ba[:, 0]], dim=-1))
-        l_mse = F.mse_loss(zp, z[:, 1:].detach()) + 0.5 * F.mse_loss(bp, bz[:, 1])
+        l_mse = 5.0 * F.mse_loss(mlp.rollout(z[:, 0], acts), z[:, 1:].detach())
+        l_mse = l_mse + 0.5 * F.mse_loss(bp, bz[:, 1])
         loss = l_mse + cfg.lambda_sigreg * (sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1))
         check_finite(loss, "baseline_loss").backward()
         opt.step()
     val_traj, val_acts, _ = world.split_batch("val", cfg.batch_size, cfg.horizon, dev)
     with torch.no_grad():
         h_v, z_v = enc(val_traj)
-        z_cur, preds = z_v[:, 0], []
-        for t in range(cfg.horizon):
-            z_cur = mlp(torch.cat([z_cur, val_acts[:, t]], dim=-1))
-            preds.append(z_cur)
-        drift = rollout_drift(torch.stack(preds, dim=1), z_v[:, 1:])
+        drift = rollout_drift(mlp.rollout(z_v[:, 0], val_acts), z_v[:, 1:])
     return {
         "rankme_h": rankme(h_v), "rankme_z": rankme(z_v), "drift_20": drift,
         "ice_mse": ev.eval_ice_adaptation(world, enc, mlp, dev),
@@ -61,11 +51,11 @@ def _train_baseline(
 
 def _train_hybrid(cfg: ToyConfig, world: StochasticToyWorld, dev: torch.device) -> dict[str, float]:
     enc = Encoder(cfg.obs_dim, cfg.hidden_dim, cfg.latent_dim).to(dev)
-    symp = SymplecticPredictor(cfg.latent_dim, cfg.act_dim, cfg.dt, cfg.k_max).to(dev)
+    symp = dyn.SymplecticPredictor(cfg.latent_dim, cfg.act_dim, cfg.dt, cfg.k_max).to(dev)
     flow = ConditionalFlowField(cfg.latent_dim, cfg.act_dim).to(dev)
-    sdf = ViabilitySDF(cfg.latent_dim, cfg.sdf_alpha).to(dev)
+    sdf = dyn.ViabilitySDF(cfg.latent_dim, cfg.sdf_alpha).to(dev)
     actor = IntentActionActor(cfg.latent_dim, cfg.act_dim).to(dev)
-    cow = CoWFastLinear(cfg.latent_dim + cfg.act_dim, cfg.latent_dim, 8, cfg.tau_gate).to(dev)
+    cow = dyn.CoWFastLinear(cfg.latent_dim + cfg.act_dim, cfg.latent_dim, 8, cfg.tau_gate).to(dev)
     sigreg = SIGReg(cfg.knots, cfg.num_proj).to(dev)
     sadl = SADL(cfg.snr, cfg.ridge, cfg.sadl_alpha).to(dev)
     traj, acts, _ = world.split_batch("train", cfg.batch_size, cfg.horizon, dev)
@@ -73,10 +63,12 @@ def _train_hybrid(cfg: ToyConfig, world: StochasticToyWorld, dev: torch.device) 
     with torch.no_grad():
         cow.base.weight.zero_(), cow.base.bias.zero_()
         d_zero = sigreg(torch.zeros(cfg.batch_size, cfg.latent_dim, device=dev))
-    base_p = [p for m in (enc, symp, flow, actor) for p in m.parameters()]
-    sdf_p = list(sdf.parameters())
-    params, norms = base_p + sdf_p, {}
-    opt = torch.optim.Adam([{"params": base_p, "lr": cfg.lr}, {"params": sdf_p, "lr": 1e-2}])
+    base_p = [p for m in (enc, symp, actor) for p in m.parameters()]
+    fast_p = list(flow.parameters()) + list(sdf.parameters())
+    params, norms = base_p + fast_p, {}
+    opt = torch.optim.Adam([{"params": base_p, "lr": cfg.lr}, {"params": fast_p, "lr": 1e-2}])
+    pts = torch.tensor([-1.0, 0.0, 1.0], device=dev)
+    cand_ret = torch.stack(torch.meshgrid(pts, pts, indexing="ij"), -1).reshape(-1, 2)
     for step in range(cfg.train_steps):
         opt.zero_grad()
         h, z = enc(traj)
@@ -84,13 +76,15 @@ def _train_hybrid(cfg: ToyConfig, world: StochasticToyWorld, dev: torch.device) 
         l_sig, l_sadl = cfg.lambda_sigreg * d_z, cfg.lambda_sadl * sadl(h, z, d_z, d_zero)
         with torch.no_grad():
             bz = enc(bt)[1]
-        l_cfm = cfm_loss(flow, z[:, :-1], acts, z[:, 1:].detach())
+        l_cfm = cfm_loss(flow, z[:, :-1].detach(), acts, z[:, 1:].detach())
         l_flow = cfg.lambda_flow * (l_cfm + cfm_loss(flow, bz[:, 0], ba[:, 0], bz[:, 1]))
         l_symp = 5.0 * F.mse_loss(symp.rollout(z[:, 0], acts), z[:, 1:].detach())
         zi = z[:, :-1].detach()
         res = (symp.step(zi, acts).detach() - z[:, 1:].detach()).square().mean(-1)
-        l_eik = cfg.lambda_eikonal * self_supervised_sdf_loss(
-            sdf, zi, res + 0.1 * symp.cycle_residual(zi, acts).detach(), mad_k=1.5
+        irrev = dyn.reversibility_margin(symp.step, zi, z[:, 1:].detach(), cand_ret)
+        lr_sum = res + 0.1 * symp.cycle_residual(zi, acts).detach()
+        l_eik = cfg.lambda_eikonal * dyn.self_supervised_sdf_loss(
+            sdf, zi, lr_sum, mad_k=1.5, irreversibility=irrev
         )
         pa = torch.cat([torch.zeros_like(acts[:, :1]), acts[:, :-1]], dim=1)
         l_int = cfg.lambda_intact * intact_nll_loss(actor, z[:, :-1], z[:, 1:], z[:, -1:], acts, pa)
@@ -105,12 +99,12 @@ def _train_hybrid(cfg: ToyConfig, world: StochasticToyWorld, dev: torch.device) 
         drift = rollout_drift(symp.rollout(z_v[:, 0], val_acts), z_v[:, 1:])
         val_errs = (symp.step(z_v[:, :-1], val_acts) - z_v[:, 1:]).square().mean(dim=-1)
         cow.calibrate_gate(val_errs, k_std=2.0)
-        tau_max = calibrate_conformal_tau(sdf, z_v, alpha=0.20)
+        tau_max = dyn.calibrate_conformal_tau(sdf, z_v, alpha=0.20)
     planner = ShieldedPlanner(actor, sdf, tau_max)
     return {
         "rankme_h": rankme(h_v), "rankme_z": rankme(z_v), "drift_20": drift,
         "ice_mse": ev.eval_ice_adaptation(world, enc, symp, dev, cow=cow, is_symp=True),
-        "violation": ev.eval_planning_violation(world, enc, dev, planner=planner, step_fn=symp),
+        "violation": ev.eval_planning_violation(world, enc, dev, planner, symp, flow_field=flow),
         "bimodal_err": ev.eval_bimodal_branching(world, enc, flow, dev),
         **{f"gn_{k}": v for k, v in norms.items()},
     }

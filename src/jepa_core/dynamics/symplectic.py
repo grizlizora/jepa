@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 from torch import nn
 
-from jepa_core.dynamics.symplectic_nets import DissipationNet, JumpGateNet, PotentialNet
+from jepa_core.dynamics.symplectic_nets import DissipationNet, JumpGateNet, MassNet, PotentialNet
 from jepa_core.registry import PREDICTORS
 
 
@@ -23,14 +23,17 @@ class SymplecticPredictor(nn.Module):
         nonlinear_act: bool = False,
         dissipative: bool = True,
         jump_gate: bool = False,
+        anisotropic_mass: bool = True,
     ) -> None:
         super().__init__()
         if latent_dim % 2 != 0:
             raise ValueError(f"latent_dim must be even, got {latent_dim}")
-        self.q_dim, self.dt, self.k_max, self.dissipative = latent_dim // 2, dt, k_max, dissipative
+        self.q_dim, self.dt, self.k_max = latent_dim // 2, dt, k_max
+        self.dissipative, self.anisotropic_mass = dissipative, anisotropic_mass
         self.potential = PotentialNet(
             self.q_dim, act_dim, hidden_dim=hidden_dim, nonlinear_act=nonlinear_act
         )
+        self.mass = MassNet(self.q_dim) if anisotropic_mass else None
         self.dissipation = DissipationNet(self.q_dim) if dissipative else None
         self.jump = JumpGateNet(self.q_dim, act_dim) if jump_gate else None
 
@@ -41,6 +44,12 @@ class SymplecticPredictor(nn.Module):
             v = self.potential(q_req, a).sum()
             grad = torch.autograd.grad(v, q_req, create_graph=need_graph)[0]
         return grad if need_graph else grad.detach()
+
+    def inv_mass(self, q: torch.Tensor) -> torch.Tensor:
+        """Return positive diagonal inverse mass M_inv(q) > 0 (ones when isotropic)."""
+        if not self.anisotropic_mass or self.mass is None:
+            return torch.ones_like(q)
+        return self.mass(q)
 
     def dissipation_rate(self, q: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
         """Return non-negative damping rate gamma(q, p) >= 0 (zeros when conservative)."""
@@ -70,7 +79,7 @@ class SymplecticPredictor(nn.Module):
             p_half = p - 0.5 * sub_dt * self._grad_v(q, a)
             if self.dissipative and apply_dissipation:
                 p_half = p_half * torch.exp(-self.dissipation_rate(q, p_half) * sub_dt)
-            q = q + sub_dt * p_half
+            q = q + sub_dt * self.inv_mass(q) * p_half
             p = p_half - 0.5 * sub_dt * self._grad_v(q, a)
         out = torch.cat([q, p], dim=-1)
         if self.jump is not None and apply_dissipation:

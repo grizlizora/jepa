@@ -43,7 +43,11 @@ def run_visual_ablation(
     for _ in range(cfg.train_steps):
         b_opt.zero_grad()
         _, zb = b_enc(x_tr)
-        mse_b = F.mse_loss(b_mlp(torch.cat([zb[:, :-1], acts], -1)), zb[:, 1:].detach())
+        zc, preds = zb[:, 0], []
+        for t in range(cfg.horizon):
+            zc = b_mlp(torch.cat([zc, acts[:, t]], dim=-1))
+            preds.append(zc)
+        mse_b = 5.0 * F.mse_loss(torch.stack(preds, dim=1), zb[:, 1:].detach())
         loss = mse_b + cfg.lambda_sigreg * b_sig(zb[:, 0])
         check_finite(loss, "vis_base").backward()
         torch.nn.utils.clip_grad_norm_(list(b_enc.parameters()) + list(b_mlp.parameters()), 5.0)

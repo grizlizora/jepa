@@ -60,7 +60,9 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         traj, acts, _ = maze.rollout(32, horizon=14, seed=seed, device=dev)
         enc, obs_in = MlpEnc(4, 32, lat).to(dev), traj
     dt = 0.08 if c3d is not None else 0.1
-    symp = SymplecticPredictor(lat, act_dim, dt=dt, k_max=2, nonlinear_act=bool(c3d)).to(dev)
+    symp = SymplecticPredictor(
+        lat, act_dim, dt=dt, k_max=2, nonlinear_act=bool(c3d), anisotropic_mass=bool(c3d)
+    ).to(dev)
     sdf = ViabilitySDF(lat, alpha=4.0).to(dev)
     cow = CoWFastLinear(lat + act_dim, lat, rank=4).to(dev)
     with torch.no_grad():
