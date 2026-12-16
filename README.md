@@ -117,7 +117,7 @@ Add these 7 lines to your `mcp_config.json` (requires Node.js `>= 22.18` + local
 }
 ```
 
-Exposes 9 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_stop`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
+Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
 
 ### Repository Structure
 - `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`)

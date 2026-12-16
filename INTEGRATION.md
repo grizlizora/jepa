@@ -177,7 +177,7 @@ Any MCP-compatible client (**Claude Desktop, Claude Code, Cursor, Antigravity, W
 }
 ```
 
-It auto-spawns `jepa_core.live_qa.daemon` over a Unix socket and exposes all 9 JEPA tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_stop`), verified by `node --experimental-strip-types --test mcp/test/mcp-server.test.ts`.
+It auto-spawns `jepa_core.live_qa.daemon` over a Unix socket and exposes all 10 JEPA tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`), verified by `node --experimental-strip-types --test mcp/test/mcp-server.test.ts`. Run `uv sync --extra vision` if you want `jepa_analyze_media` to use `facebook/dinov2-small` (`Apache-2.0`) on real photos/videos (otherwise it works offline via `VisualConvEncoder`).
 
 ### Option B — Direct Unix-Socket JSON-Line RPC (Custom Python Agents)
 
