@@ -15,7 +15,7 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible trajectories.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical validity boundary, leading to wall collisions, boundary violations, or 3D tipping.
 
-Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`50` `.py` files, `3,579` lines total, `2,271` lines core `src/`).
+Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`50` `.py` files, `3,641` lines total, `<= 135L` per file).
 
 ---
 
@@ -52,28 +52,34 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 
 ---
 
-## 4. Reproducible Empirical Benchmarks (1:1 Baseline vs. Hybrid)
+## 4. Reproducible Empirical Benchmarks (`v0.2.0` — Fair 1:1 Baseline vs. Hybrid)
 
-All metrics below were measured directly from deterministic `uv run` executions in this repository (`CPU/MPS`, no oracle safety labels during training):
+All metrics below were measured directly from deterministic `uv run` executions in **`v0.2.0`** (`CPU/MPS`, equal encoder capacity in 3D, purely latent MPC planning without simulator coordinate probes, held-out `CoW` test split, pure neural `ViabilitySDF` blocking in `reality_gate`, and zero oracle safety labels during training):
 
-| Benchmark | Metric | Baseline (`LeJEPA + MLP`) | Hybrid JEPA Core | Improvement |
+| Benchmark | Metric | Baseline (`LeJEPA + MLP`) | Hybrid JEPA Core (`v0.2.0`) | Improvement |
 | :--- | :--- | :---: | :---: | :--- |
-| **Toy-World (20-step + Bimodal)** (`ablation_toy_world`) | `drift_20` | `1.5411` | **`0.5706`** | **-2.70×** |
-| | `bimodal_err` | `0.4173` | **`0.2194`** | **-1.90×** |
-| | `ice_mse` | `0.0043` | **`0.0017`** | **-2.53×** |
-| | `violation` | `0.3636` | **`0.1989`** | **-1.83×** |
+| **Toy-World (20-step + Bimodal + Held-Out Ice)** (`ablation_toy_world`) | `drift_20` | `1.5411` | **`0.5630`** | **-2.74×** |
+| | `bimodal_err` | `0.4173` | **`0.2232`** | **-1.87×** |
+| | `ice_mse` *(held-out)* | `0.0076` | **`0.0025`** | **-3.04×** |
+| | `violation` | `0.3636` | **`0.2330`** | **-1.56×** |
 | **Visual `64×64 RGB` (Distractors + Occlusion)** (`ablation_visual`) | `violation` | `0.6667` | **`0.0`** | **Zero violations** |
-| | `drift` | `0.7191` | **`0.6111`** | **-15.0%** |
+| | `drift` | `0.7191` | **`0.6109`** | **-15.0%** |
 | | `distractor_mse` | `0.3380` | **`0.2476`** | **-26.7%** |
-| | `occlusion_mse` | `0.1907` | **`0.1867`** | Better |
-| **TwoRoom 65-Step Maze** (`ablation_two_room`) | `success_rate` | `0.0` | **`0.875`** | **0% → 87.5%** |
+| | `occlusion_mse` | `0.1907` | **`0.1864`** | Better |
+| **TwoRoom 65-Step Maze (`act_dim`-agnostic CEM)** (`ablation_two_room`) | `success_rate` | `0.0` | **`1.0` (`100%`)** | **0% → 100%** |
 | | `violation` | `0.8914` | **`0.0`** | **Zero violations** |
-| **3D `SO(3)` Cube Contact Push** (`ablation_3d_push`) | `rot_drift` (rad) | `0.9941` | **`0.1885`** | **-5.27×** |
-| | `push_goal_err` | `1.9548` | **`0.1592`** | **-12.28×** |
-| | `tilt_violation` | `0.3462` | **`0.0`** | **Zero violations** |
-| **Multi-World Randomized Reality Gate** (`run_reality_gate`) | `shield_block_rate` / `total_violations` | — | **`1.0` / `0`** | `passed: true`, `sha256_immutable: true` |
+| **3D `SO(3)` Cube Push (Equal Encoder, Latent MPC)** (`ablation_3d_push`) | `rot_drift` (rad) | `0.6087` | **`0.2813`** | **-2.16×** |
+| | `push_goal_err` | `1.1870` | **`0.6445`** | **-1.84×** |
+| | `tilt_violation` | `0.5817` | **`0.0`** | **Zero violations** |
+| **Multi-World Randomized Reality Gate (Pure Neural SDF)** (`run_reality_gate`) | `shield_block_rate` / `total_violations` | — | **`1.0` / `0`** | `passed: true`, `sha256_immutable: true` |
 
-> **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`3–6s` per ablation). Scaling to raw real-world HD camera feeds requires pairing this core with a large pretrained visual backbone (e.g., `DINO` / `V-JEPA`) and domain training data.
+### What Changed in `v0.2.0` (Self-Audit & Hardening)
+- **Unbiased `ViabilitySDF` math:** fixed `directional_eikonal_loss` to target `||g|| = 1.0` on unbounded `raw_sdf` logits (detached `s`), switched `BCEWithLogits` to `raw_sdf`, replaced static `0.85` quantile with an **adaptive MAD outlier threshold**, and added finite-sample `ceil((n+1)(1-alpha))/n` split-conformal calibration.
+- **Zero inference autograd leak:** captured `torch.is_grad_enabled()` before `enable_grad()` in `SymplecticPredictor._grad_v`.
+- **Resolution- & action-dim-agnostic core:** `VisualConvEncoder` computes its `SpatialSoftmax` grid dynamically for any `(H, W)`; `ExAbsHierarchicalPlanner` uses `self.executor` + continuous `act_dim`-agnostic CEM (boosting `TwoRoom` success from `87.5%` → `100%`).
+- **Strict fairness & zero oracle crutches:** `ablation_3d_push` now gives `baseline` the exact same `ResidualEncoder3D(48)` and runs purely latent MPC (`z - z_goal`, no coordinate probes in planning); `eval_ice_adaptation` evaluates on a held-out split; `world_session.raw_action` blocks purely via neural `ViabilitySDF` (`w_val > tau_max`).
+
+> **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation). Scaling to raw real-world HD camera feeds requires pairing this core with a large pretrained visual backbone (e.g., `DINO` / `V-JEPA`) and domain training data.
 
 ---
 
