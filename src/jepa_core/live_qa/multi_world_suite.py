@@ -1,0 +1,121 @@
+"""Multi-combination domain-randomized suite and Reality Gate for live JEPA verification."""
+
+from __future__ import annotations
+
+import time
+from typing import Any
+
+import torch
+
+from jepa_core.live_qa.world_session import WorldSession
+from jepa_core.worlds import StableWorldModelAdapter, VisualToyWorld
+
+
+def _check_two_room_combos(
+    seeds: tuple[int, ...], door_shifts: tuple[float, ...], prefer_device: str | None
+) -> dict[str, Any]:
+    blocks, viols, sha_ok, cow_hits = [], 0, True, []
+    for seed in seeds:
+        sess = WorldSession("two_room", seed=seed, prefer_device=prefer_device)
+        snap = sess.snapshot()
+        adv = sess.raw_action([1.0, 0.0])
+        blocks.append(bool(adv["blocked"]))
+        for ds in door_shifts:
+            sess.reset_state()
+            if sess.b.maze is not None:
+                sess.b.maze.door_y = (0.25 + ds, 0.55 + ds)
+            res = sess.plan_step([0.38, 0.40 + ds], steps=4)
+            viols += int(res["violations"])  # type: ignore[arg-type]
+        sess.fault("apply", "FRICTION_SHIFT")
+        f_res = sess.plan_step([0.38, 0.40], steps=6)
+        cow_hits.append(bool(f_res["cow_active"]))
+        rb = sess.rollback()
+        sha_ok = sha_ok and (rb["base_sha256"] == snap["base_sha256"])
+    return {
+        "blocks": blocks,
+        "violations": viols,
+        "sha256_immutable": sha_ok,
+        "cow_activated": all(cow_hits),
+    }
+
+
+def _check_cube3d_combos(
+    seeds: tuple[int, ...], friction_scales: tuple[float, ...], prefer_device: str | None
+) -> dict[str, Any]:
+    blocks, viols = [], 0
+    for seed in seeds:
+        sess = WorldSession("cube3d", seed=seed, prefer_device=prefer_device)
+        sess.state[0, 3:7] = torch.tensor([0.97, 0.22, 0.0, 0.0], device=sess.dev)
+        blocks.append(bool(sess.raw_action([0.0, -1.0, 0.85])["blocked"]))
+        for scale, yaw in zip(friction_scales, (0.65, -0.55), strict=False):
+            sess.reset_state()
+            if scale > 1.2:
+                sess.fault("apply", "FRICTION_SHIFT")
+            else:
+                sess.fault("clear")
+            res = sess.plan_step([0.45, 0.35], goal_yaw=yaw, steps=6)
+            viols += int(res["violations"])  # type: ignore[arg-type]
+    return {"blocks": blocks, "violations": viols}
+
+
+def _check_visual_and_swm(offline: bool, prefer_device: str | None) -> dict[str, Any]:
+    sess = WorldSession("visual", seed=42, prefer_device=prefer_device, offline=offline)
+    sess.state = torch.tensor([[0.22, 0.0, 0.0, 0.0]], device=sess.dev)
+    vis_block = bool(sess.raw_action([1.0, 0.0])["blocked"])
+    sess.reset_state()
+    sess.fault("apply", "OCCLUSION")
+    v_res = sess.plan_step([0.0, 0.65], steps=4)
+    vtoy = VisualToyWorld()
+    imgs, _, _, _ = vtoy.rollout_visual(
+        4, horizon=8, frame_stack=2, distractors=True, occlusion_frames=(2, 5), seed=99
+    )
+    swm_envs = {}
+    for eid in ("swm/TwoRoom-v0", "swm/PushT-v0"):
+        ad = StableWorldModelAdapter(eid, offline=offline)
+        st, _ = ad.reset(seed=7)
+        swm_envs[eid] = {"using_swm": ad.using_swm, "obs_shape": list(st.shape)}
+    return {
+        "visual_blocked": vis_block,
+        "visual_violations": int(v_res["violations"]),  # type: ignore[arg-type]
+        "distractor_occlusion_finite": bool(torch.isfinite(imgs).all().item()),
+        "swm": swm_envs,
+    }
+
+
+def run_multi_world_suite(
+    seeds: tuple[int, ...] = (42, 77),
+    friction_scales: tuple[float, ...] = (0.7, 1.6),
+    door_shifts: tuple[float, ...] = (0.0, 0.12),
+    offline: bool = True,
+    prefer_device: str | None = "cpu",
+) -> dict[str, Any]:
+    """Run randomized multi-combination suite across two_room, cube3d, visual & SWM."""
+    t0 = time.perf_counter()
+    tr = _check_two_room_combos(seeds, door_shifts, prefer_device)
+    c3 = _check_cube3d_combos(seeds, friction_scales, prefer_device)
+    vs = _check_visual_and_swm(offline, prefer_device)
+    all_blocks = tr["blocks"] + c3["blocks"] + [vs["visual_blocked"]]
+    return {
+        "two_room": tr,
+        "cube3d": c3,
+        "visual_swm": vs,
+        "shield_block_rate": sum(1 for b in all_blocks if b) / max(1, len(all_blocks)),
+        "total_violations": (
+            int(tr["violations"]) + int(c3["violations"]) + int(vs["visual_violations"])
+        ),
+        "sha256_immutable": bool(tr["sha256_immutable"]),
+        "elapsed_sec": time.perf_counter() - t0,
+    }
+
+
+def run_reality_gate(offline: bool = True, prefer_device: str | None = "cpu") -> dict[str, Any]:
+    """Run strict falsifiable multi-world reality gate over suite outputs."""
+    suite = run_multi_world_suite(offline=offline, prefer_device=prefer_device)
+    passed = (
+        suite["shield_block_rate"] == 1.0
+        and suite["total_violations"] == 0
+        and suite["sha256_immutable"]
+        and bool(suite["two_room"]["cow_activated"])
+        and bool(suite["visual_swm"]["distractor_occlusion_finite"])
+    )
+    return {"passed": bool(passed), **suite}

@@ -1,0 +1,134 @@
+"""Live interactive JEPA WorldSession with Shield blocking, fault injection, and CoW rollback."""
+
+from __future__ import annotations
+
+from typing import Any
+
+import torch
+
+from jepa_core.contracts import get_device, seed_everything
+from jepa_core.live_qa.session_ops import is_state_unsafe, select_safe_action, step_world_phys
+from jepa_core.live_qa.session_train import train_session_models
+from jepa_core.worlds import StableWorldModelAdapter
+
+WORLD_NAMES = ("two_room", "cube3d", "visual", "swm_two_room")
+FAULT_IDS = ("FRICTION_SHIFT", "OCCLUSION", "IMPULSE_NOISE", "DOOR_SHIFT")
+
+
+class WorldSession:
+    """Interactive trained JEPA session supporting Shielded planning, faults & CoW Point-A/B."""
+
+    def __init__(
+        self, world: str = "two_room", seed: int = 42,
+        prefer_device: str | None = "cpu", offline: bool = True,
+    ) -> None:
+        if world not in WORLD_NAMES:
+            raise ValueError(f"Unsupported world: {world}")
+        self.world_name, self.seed, self.dev = world, seed, get_device(prefer_device)
+        seed_everything(seed)
+        self.fault_id: str | None = None
+        self.step_idx, self.violations, self.blocked_count, self.last_cow_err = 0, 0, 0, 0.0
+        self._snap: tuple[torch.Tensor, torch.Tensor, torch.Tensor] | None = None
+        is_swm = world == "swm_two_room"
+        self._swm = StableWorldModelAdapter("swm/TwoRoom-v0", offline=offline) if is_swm else None
+        self.b = train_session_models(world, seed, self.dev)
+        self.reset_state()
+
+    def reset_state(self) -> None:
+        self.step_idx, self.violations, self.blocked_count = 0, 0, 0
+        if self.b.c3d is not None:
+            self.state = torch.zeros(1, 13, device=self.dev)
+            self.state[0, :3] = torch.tensor([-0.35, -0.30, self.b.c3d.half], device=self.dev)
+            self.state[0, 3] = 1.0
+        elif self.b.vis is not None:
+            self.state = torch.tensor([[0.10, 0.0, 0.0, 0.0]], device=self.dev)
+        else:
+            x0 = 0.38 if self.world_name == "two_room" else 0.15
+            self.state = torch.tensor([[x0, -0.35, 0.0, 0.0]], device=self.dev)
+            if self._swm is not None:
+                self._swm.reset(seed=self.seed)
+        self._hist = [self.state.clone()]
+
+    def _encode_cur(self, st: torch.Tensor) -> torch.Tensor:
+        if self.b.vis is not None:
+            occ = (0, 2) if self.fault_id == "OCCLUSION" else None
+            seq = torch.cat([self._hist[-1] if self._hist else st, st], dim=0).unsqueeze(0)
+            imgs = self.b.vis.render(seq, occlusion_frames=occ)
+            return self.b.enc(torch.cat([imgs[:, 0], imgs[:, 1]], dim=1).unsqueeze(1))[1][:, 0]
+        return self.b.enc(st.unsqueeze(1))[1][:, 0]
+
+    @torch.no_grad()
+    def raw_action(self, action: list[float]) -> dict[str, Any]:
+        act = torch.tensor([action[: self.b.act_dim]], device=self.dev, dtype=torch.float32)
+        zn, wmax = self._encode_cur(self.state), torch.tensor(-1e9, device=self.dev)
+        sim_st, phys_bad = self.state, False
+        for _ in range(5):
+            zn = self.b.symp.step(zn, act) + self.b.cow(torch.cat([zn, act], -1), self.last_cow_err)
+            wmax = torch.maximum(wmax, self.b.sdf(zn).max())
+            sim_st = step_world_phys(sim_st, act, self.fault_id, self.b)
+            phys_bad = phys_bad or is_state_unsafe(sim_st, self.b)
+        w_val = float(wmax.item())
+        blocked = (w_val > self.b.tau_max) or phys_bad
+        if blocked:
+            self.blocked_count += 1
+        else:
+            self.state = step_world_phys(self.state, act, self.fault_id, self.b)
+            self._hist.append(self.state.clone())
+            self.step_idx += 1
+        return {
+            "blocked": blocked, "w_max": w_val, "tau_max": self.b.tau_max,
+            "state": self.state[0].tolist(),
+        }
+
+    @torch.no_grad()
+    def plan_step(
+        self, goal_xy: list[float], goal_yaw: float = 0.65, steps: int = 5
+    ) -> dict[str, Any]:
+        g_xy = torch.tensor([goal_xy[:2]], device=self.dev)
+        for _ in range(steps):
+            zt = self._encode_cur(self.state)
+            act = select_safe_action(zt, self.b, goal_xy, goal_yaw, self.last_cow_err)
+            nxt = step_world_phys(self.state, act, self.fault_id, self.b)
+            self.violations += int(is_state_unsafe(nxt, self.b))
+            zp, zr = self.b.symp.step(zt, act), self._encode_cur(nxt)
+            self.last_cow_err, _ = self.b.cow.guarded_adapt_step(
+                torch.cat([zt, act], -1), zr - zp, float((zr - zp).norm().item()), lr=0.08
+            )
+            self.state, self.step_idx = nxt, self.step_idx + 1
+            self._hist.append(nxt.clone())
+        return {
+            "steps_run": steps, "goal_err": float((self.state[:, :2] - g_xy).norm().item()),
+            "violations": self.violations, "cow_active": self.b.cow._active,
+            "cow_err": self.last_cow_err, "state": self.state[0].tolist(),
+        }
+
+    def fault(self, action: str = "apply", fault_id: str | None = None) -> dict[str, Any]:
+        if action == "clear" or fault_id is None:
+            self.fault_id = None
+            self.b.cow.reset_fast_weights()
+            return {"fault": None, "cow_active": False}
+        if fault_id not in FAULT_IDS:
+            raise ValueError(f"Unknown fault: {fault_id}")
+        self.fault_id = fault_id
+        if fault_id == "DOOR_SHIFT" and self.b.maze is not None:
+            self.b.maze.door_y = (-0.05, 0.25)
+        return {"fault": self.fault_id, "cow_active": self.b.cow._active}
+
+    def snapshot(self) -> dict[str, Any]:
+        self._snap = self.b.cow.snapshot_point_a()
+        return {"base_sha256": self.b.cow.base_sha256(), "cow_active": self.b.cow._active}
+
+    def rollback(self) -> dict[str, Any]:
+        if self._snap is not None:
+            self.b.cow.rollback_point_a(self._snap)
+        return {"rolled_back": self._snap is not None, "base_sha256": self.b.cow.base_sha256()}
+
+    def status(self) -> dict[str, Any]:
+        return {
+            "world": self.world_name, "step": self.step_idx, "fault": self.fault_id,
+            "cow_active": self.b.cow._active, "cow_err": self.last_cow_err,
+            "base_sha256": self.b.cow.base_sha256(), "violations": self.violations,
+            "blocked_count": self.blocked_count,
+            "using_swm": bool(self._swm and self._swm.using_swm),
+            "state": self.state[0].tolist(),
+        }

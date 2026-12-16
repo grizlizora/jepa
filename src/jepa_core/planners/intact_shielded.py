@@ -1,0 +1,108 @@
+"""INTACT search-free actor, iterative fail-closed JEPA-Shield, and CEM fallback."""
+
+from __future__ import annotations
+
+import math
+from collections.abc import Callable
+
+import torch
+from torch import nn
+
+from jepa_core.dynamics.viability_sdf import ViabilitySDF
+from jepa_core.registry import PLANNERS
+
+
+@PLANNERS.register("intact_actor")
+class IntentActionActor(nn.Module):
+    """Gaussian policy over shared grammar [z, intent, z * intent, prev_act]."""
+
+    def __init__(self, latent_dim: int, act_dim: int, hidden_dim: int = 64) -> None:
+        super().__init__()
+        in_dim = latent_dim * 3 + act_dim
+        self.backbone = nn.Sequential(
+            nn.Linear(in_dim, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, hidden_dim), nn.SiLU()
+        )
+        self.mean_head = nn.Linear(hidden_dim, act_dim)
+        self.log_std_head = nn.Linear(hidden_dim, act_dim)
+
+    def forward(
+        self, z: torch.Tensor, intent: torch.Tensor, prev_act: torch.Tensor
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        h = self.backbone(torch.cat([z, intent, z * intent, prev_act], dim=-1))
+        return torch.tanh(self.mean_head(h)), self.log_std_head(h).clamp(-5.0, 1.0)
+
+
+def _gaussian_nll(mean: torch.Tensor, log_std: torch.Tensor, target: torch.Tensor) -> torch.Tensor:
+    var = (2.0 * log_std).exp()
+    return 0.5 * ((target - mean).square() / var + 2.0 * log_std + math.log(2.0 * math.pi)).mean()
+
+
+def intact_nll_loss(
+    actor: IntentActionActor, z_t: torch.Tensor, z_next: torch.Tensor,
+    z_goal: torch.Tensor, act_t: torch.Tensor, prev_act: torch.Tensor,
+) -> torch.Tensor:
+    """Paired local (z_{t+1}-z_t) + goal (sg(z_g)-z_t) action NLL (L2)."""
+    mean_l, lstd_l = actor(z_t, z_next - z_t, prev_act)
+    mean_g, lstd_g = actor(z_t, z_goal.detach() - z_t, prev_act)
+    return 0.5 * (_gaussian_nll(mean_l, lstd_l, act_t) + _gaussian_nll(mean_g, lstd_g, act_t))
+
+
+@PLANNERS.register("shielded_planner")
+class ShieldedPlanner:
+    """Iterative fail-closed JEPA-Shield around INTACT actor."""
+
+    def __init__(self, actor: IntentActionActor, sdf: ViabilitySDF, tau_max: float = 0.0) -> None:
+        self.actor, self.sdf, self.tau_max = actor, sdf, tau_max
+
+    def _nudge_safe(
+        self,
+        zb: torch.Tensor,
+        ab: torch.Tensor,
+        step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    ) -> torch.Tensor:
+        with torch.enable_grad():
+            a_req = ab.detach().requires_grad_(True)
+            w = self.sdf(step_fn(zb, a_req))
+            grad_a = torch.autograd.grad(w.sum(), a_req)[0]
+        step = 0.75 * grad_a / grad_a.norm(dim=-1, keepdim=True).clamp_min(1e-4)
+        return (ab - step).clamp(-1.0, 1.0)
+
+    @torch.no_grad()
+    def plan(
+        self, z_t: torch.Tensor, z_goal: torch.Tensor, prev_act: torch.Tensor,
+        step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+        num_samples: int = 32, rounds: int = 3,
+    ) -> tuple[torch.Tensor, bool]:
+        """Iterative JEPA-Shield amplification; rejects fail-closed if no safe action found."""
+        mean, log_std = self.actor(z_t, z_goal - z_t, prev_act)
+        std = log_std.exp()
+        best_acts = (-0.5 * prev_act).clamp(-1.0, 1.0)
+        rejected = False
+        for b in range(z_t.size(0)):
+            zb = z_t[b : b + 1].expand(num_samples, -1)
+            cur_mean, cur_std = mean[b], std[b]
+            noise = torch.randn(num_samples, mean.size(-1), device=mean.device)
+            ab = (cur_mean + cur_std * noise).clamp(-1.0, 1.0)
+            ab[0] = cur_mean
+            safe_mask = torch.zeros(num_samples, dtype=torch.bool, device=mean.device)
+            z_next = zb
+            for r in range(max(1, rounds)):
+                z_next = step_fn(zb, ab)
+                w = self.sdf(z_next)
+                safe_mask = ViabilitySDF.is_safe(w, self.tau_max)
+                if r == rounds - 1:
+                    break
+                if safe_mask.any():
+                    d = (z_next - z_goal[b : b + 1]).norm(dim=-1).masked_fill(~safe_mask, 1e9)
+                    elite = ab[d.topk(min(4, int(safe_mask.sum())), largest=False).indices]
+                    cur_mean = elite.mean(dim=0)
+                    ab = (cur_mean + 0.5 * cur_std * torch.randn_like(ab)).clamp(-1.0, 1.0)
+                    ab[0] = elite[0]
+                else:
+                    ab = self._nudge_safe(zb, ab, step_fn)
+            if not safe_mask.any():
+                rejected = True
+                continue
+            dist = (z_next - z_goal[b : b + 1]).norm(dim=-1).masked_fill(~safe_mask, float("inf"))
+            best_acts[b] = ab[dist.argmin()]
+        return best_acts, rejected

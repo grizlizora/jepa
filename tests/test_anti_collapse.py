@@ -1,0 +1,39 @@
+"""GS-1: Dual Anti-Collapse (SIGReg + SADL) & target gradient isolation tests."""
+
+from __future__ import annotations
+
+import torch
+
+from jepa_core.eval import check_grad_isolation, rankme
+from jepa_core.objectives import SADL, SIGReg
+
+
+def test_sigreg_and_sadl_gradient_isolation() -> None:
+    torch.manual_seed(0)
+    h = torch.randn(64, 32, requires_grad=True)
+    z = torch.randn(64, 16, requires_grad=True)
+    sigreg = SIGReg(knots=17, num_proj=256)
+    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5)
+    d_zero = sigreg(torch.zeros_like(z))
+    d_z = sigreg(z)
+    loss_sadl = sadl(h, z, d_z, d_zero)
+    assert check_grad_isolation(loss_sadl, z), "SADL must NOT leak gradients into Z (L2)"
+    g_h = torch.autograd.grad(loss_sadl, h, retain_graph=True)[0]
+    assert torch.isfinite(g_h).all()
+
+
+def test_sadl_penalizes_collapsed_h_even_when_z_is_gaussian() -> None:
+    torch.manual_seed(1)
+    z_gauss = torch.randn(64, 16, requires_grad=True)
+    h_healthy = torch.randn(64, 32, requires_grad=True)
+    # Collapsed H: rank-1 constant + tiny noise
+    base = torch.randn(64, 1)
+    h_collapsed = (base @ torch.ones(1, 32) + 1e-4 * torch.randn(64, 32)).requires_grad_(True)
+    sigreg = SIGReg(knots=17, num_proj=256)
+    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5)
+    d_zero = sigreg(torch.zeros_like(z_gauss))
+    d_z = sigreg(z_gauss)
+    l_healthy = sadl(h_healthy, z_gauss, d_z, d_zero)
+    l_collapsed = sadl(h_collapsed, z_gauss, d_z, d_zero)
+    assert float(l_collapsed.item()) > float(l_healthy.item()) * 10.0
+    assert rankme(h_healthy) > rankme(h_collapsed) * 5.0

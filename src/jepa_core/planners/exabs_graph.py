@@ -1,0 +1,83 @@
+"""Latent graph shortest-path subgoal builder for ExAbs planning."""
+
+from __future__ import annotations
+
+import torch
+
+from jepa_core.dynamics.viability_sdf import ViabilitySDF
+
+
+def mask_momentum(z: torch.Tensor, q_dim: int) -> torch.Tensor:
+    """Zero out momentum subspace p so viability SDF evaluates geometry q."""
+    return torch.cat([z[..., :q_dim], torch.zeros_like(z[..., q_dim:])], dim=-1)
+
+
+@torch.no_grad()
+def graph_subgoals(
+    sdf: ViabilitySDF,
+    tau_max: float,
+    z_0: torch.Tensor,
+    z_goal: torch.Tensor,
+    bank: torch.Tensor,
+    num_waypoints: int,
+) -> torch.Tensor | None:
+    """Shortest safe latent path in slow geometry subspace q (zero unsafe/coord labels)."""
+    n_tr, t_len, d = bank.shape
+    q_dim = d // 2
+    nodes = bank.reshape(-1, d)
+    q_nodes = nodes[:, :q_dim]
+    w_nodes = sdf(mask_momentum(nodes, q_dim))
+    safe_n = ViabilitySDF.is_safe(w_nodes, tau_max)
+    if int(safe_n.sum().item()) < 4:
+        return None
+    n_tot = nodes.size(0)
+    raw_d = torch.cdist(q_nodes, q_nodes)
+    node_pen = 1.5 * torch.relu(w_nodes - (tau_max - 0.25))
+    dmat = raw_d + node_pen.unsqueeze(0)
+    step_dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median().clamp_min(1e-3)
+    cand = (raw_d <= 0.65 * float(step_dq.item())) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
+    ei, ej = cand.nonzero(as_tuple=True)
+    adj = torch.full((n_tot, n_tot), float("inf"), device=bank.device)
+    if ei.numel() > 0:
+        ok = torch.ones(ei.numel(), dtype=torch.bool, device=bank.device)
+        for alpha in (0.15, 0.3, 0.45, 0.6, 0.75, 0.85):
+            pts = (1.0 - alpha) * nodes[ei] + alpha * nodes[ej]
+            ok &= ViabilitySDF.is_safe(sdf(mask_momentum(pts, q_dim)), tau_max)
+        adj[ei[ok], ej[ok]] = dmat[ei[ok], ej[ok]]
+    for k in range(n_tr):
+        base = k * t_len
+        for t in range(t_len - 1):
+            u, v = base + t, base + t + 1
+            if safe_n[u] and safe_n[v]:
+                adj[u, v] = dmat[u, v]
+                adj[v, u] = raw_d[v, u] + node_pen[u]
+    b = z_0.size(0)
+    out = torch.empty(b, num_waypoints + 1, d, device=z_0.device, dtype=z_0.dtype)
+    out[:, -1] = z_goal
+    d_start = torch.cdist(z_0[:, :q_dim], q_nodes).masked_fill(~safe_n.unsqueeze(0), float("inf"))
+    d_goal = torch.cdist(z_goal[:, :q_dim], q_nodes).masked_fill(~safe_n.unsqueeze(0), float("inf"))
+    for i in range(b):
+        g = int(d_goal[i].argmin().item())
+        dist_g = torch.full((n_tot,), float("inf"), device=bank.device)
+        dist_g[g] = 0.0
+        nxt = torch.full((n_tot,), g, dtype=torch.long, device=bank.device)
+        for _ in range(48):
+            best_c, best_j = (adj + dist_g.unsqueeze(0)).min(dim=1)
+            upd = best_c < dist_g
+            if not upd.any():
+                break
+            dist_g = torch.where(upd, best_c, dist_g)
+            nxt = torch.where(upd, best_j, nxt)
+        u = int(d_start[i].argmin().item())
+        path = [u]
+        while u != g and len(path) < 48 and dist_g[u] < 1e8:
+            u = int(nxt[u].item())
+            path.append(u)
+        if len(path) < 2:
+            return None
+        idxs = [
+            path[min(len(path) - 1, (m + 1) * len(path) // (num_waypoints + 1))]
+            for m in range(num_waypoints)
+        ]
+        out[i, :num_waypoints] = nodes[idxs]
+    return out
