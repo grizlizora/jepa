@@ -43,8 +43,8 @@ def _train_baseline_3d(
         opt.zero_grad()
         _, z = enc(traj)
         z_pred = z[:, :-1] + mlp(torch.cat([z[:, :-1], acts], dim=-1))
-        loss = F.mse_loss(z_pred, z[:, 1:].detach()) + cfg.lambda_sigreg * sigreg(z[:, 0])
-        check_finite(loss, "base_3d_loss").backward()
+        sig_loss = cfg.lambda_sigreg * (sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1))
+        check_finite(F.mse_loss(z_pred, z[:, 1:].detach()) + sig_loss, "base_3d_loss").backward()
         opt.step()
     with torch.no_grad():
         z_tr = enc(traj)[1]
@@ -71,7 +71,7 @@ def _train_hybrid_3d(
     for _ in range(cfg.train_steps):
         opt.zero_grad()
         h, z = enc(traj)
-        dz = sigreg(z[:, 0])
+        dz = sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1)
         l_anti = 0.03 * dz + 0.015 * sadl(h, z, dz, d_zero)
         q_dot = (z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / cfg.dt
         l_eff = 1.5 * F.mse_loss(q_dot, z[:, 1:, q_dim:])

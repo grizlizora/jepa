@@ -14,7 +14,7 @@ from jepa_core.worlds import TwoRoomMaze
 class ResidualEncoder(nn.Module):
     """Residual encoder preserving latent topology for ExAbs graph planning."""
 
-    def __init__(self, obs_dim: int = 4, hidden_dim: int = 32, latent_dim: int = 16) -> None:
+    def __init__(self, obs_dim: int = 4, hidden_dim: int = 48, latent_dim: int = 16) -> None:
         super().__init__()
         self.net = nn.Sequential(
             nn.Linear(obs_dim, hidden_dim),
@@ -23,11 +23,10 @@ class ResidualEncoder(nn.Module):
             nn.SiLU(),
         )
         self.proj = nn.Linear(hidden_dim, latent_dim)
-        self.skip = nn.Linear(obs_dim, latent_dim)
 
     def forward(self, x: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
         h = self.net(x)
-        return h, 0.35 * self.proj(h) + self.skip(x)
+        return h, self.proj(h)
 
 
 @torch.no_grad()
@@ -51,7 +50,8 @@ def eval_two_room(
     if exabs is not None and bank is not None:
         wp_idx = torch.zeros(n_eval, dtype=torch.long, device=dev)
         wps = exabs.plan_subgoals(enc(s)[1], z_goal, num_waypoints=7, traj_bank=bank)
-        tol = 1.15 * float((bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median())
+        dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1)
+        tol = 1.35 * float(torch.quantile(dq, 0.75))
         for _ in range(horizon):
             act, wp_idx, _ = exabs.step_action(enc(s)[1], wps, prev_a, wp_idx, advance_tol=tol)
             s = maze.step(s, act)
@@ -59,7 +59,14 @@ def eval_two_room(
             traj.append(s)
     else:
         for _ in range(horizon):
-            act = ((goal_xy - s[:, :2]) * 2.0 - s[:, 2:4] * 0.4).clamp(-1.0, 1.0)
+            z_cur = enc(s)[1]
+            cands = torch.rand(n_eval, 32, 2, device=dev) * 2.0 - 1.0
+            zc = z_cur.unsqueeze(1).expand(-1, 32, -1).reshape(-1, enc.proj.out_features)
+            ac = cands.reshape(-1, 2)
+            for _ in range(4):
+                zc = symp.step(zc, ac)
+            dist = (zc[:, :q_dim].view(n_eval, 32, q_dim) - z_goal[:, None, :q_dim]).norm(dim=-1)
+            act = cands[torch.arange(n_eval, device=dev), dist.argmin(dim=-1)]
             s = maze.step(s, act)
             traj.append(s)
     traj_t = torch.stack(traj, dim=1)

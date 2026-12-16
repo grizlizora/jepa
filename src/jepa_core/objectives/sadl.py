@@ -77,8 +77,14 @@ class SADL(nn.Module):
         self, h: torch.Tensor, z: torch.Tensor, d_z: torch.Tensor, d_zero: torch.Tensor
     ) -> torch.Tensor:
         with fp32_context(h.device):
-            hf = _sketch(h.reshape(-1, h.size(-1)).float(), self.sketch_dim)
-            zf = _sketch(z.detach().reshape(-1, z.size(-1)).float(), self.sketch_dim)
+            hf = h.reshape(-1, h.size(-1)).float()
+            zf = z.detach().reshape(-1, z.size(-1)).float()
+            eff_k = (
+                min(self.sketch_dim, max(4, hf.size(0) // 2))
+                if self.sketch_dim is not None
+                else None
+            )
+            hf, zf = _sketch(hf, eff_k), _sketch(zf, eff_k)
             supply = torch.minimum(
                 excitation_capacity(hf, self.snr, self.eps),
                 canonical_capacity(hf, zf, self.ridge, self.snr, self.eps),

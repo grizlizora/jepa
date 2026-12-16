@@ -7,6 +7,7 @@ from jepa_core.dynamics.viability_sdf import (
     calibrate_conformal_tau,
     directional_eikonal_loss,
     eikonal_loss,
+    reversibility_margin,
     self_supervised_sdf_loss,
 )
 
@@ -18,5 +19,6 @@ __all__ = [
     "calibrate_conformal_tau",
     "directional_eikonal_loss",
     "eikonal_loss",
+    "reversibility_margin",
     "self_supervised_sdf_loss",
 ]

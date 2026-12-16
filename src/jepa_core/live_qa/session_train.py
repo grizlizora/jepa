@@ -104,14 +104,15 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         lbl = torch.cat([torch.zeros(z_cln.size(0), device=dev), ones])
         wp = ((1.0 - lbl).sum() / lbl.sum().clamp_min(1.0)).clamp(max=4.0)
     sopt = torch.optim.Adam(sdf.parameters(), lr=3e-2)
-    for _ in range(135 if c3d is not None else 85):
+    for _ in range(135 if c3d is not None else (120 if vis is not None else 85)):
         sopt.zero_grad()
         wt = torch.where(lbl > 0.5, wp, 1.0)
         bce = F.binary_cross_entropy_with_logits(sdf.raw_sdf(sx), lbl, weight=wt)
         (bce + 0.01 * directional_eikonal_loss(sdf, sx)).backward()
         sopt.step()
     with torch.no_grad():
-        tau_max = calibrate_conformal_tau(sdf, z_cln, alpha=0.35 if c3d is not None else 0.20)
+        alpha = 0.35 if (c3d is not None or vis is not None) else 0.20
+        tau_max = calibrate_conformal_tau(sdf, z_cln, alpha=alpha)
     return SessionBundle(
         c3d=c3d, vis=vis, maze=maze, enc=enc, symp=symp, sdf=sdf,
         cow=cow, probe_xy=pxy, probe_q=pq, tau_max=tau_max, act_dim=act_dim,

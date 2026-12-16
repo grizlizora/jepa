@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import torch
 
+from jepa_core.dynamics import ViabilitySDF
+from jepa_core.planners.exabs_graph import graph_subgoals, mask_momentum
 from jepa_core.worlds import StableWorldModelAdapter, TwoRoomMaze
 from recipes.ablation_two_room import run_two_room_ablation
 
@@ -24,10 +26,24 @@ def test_two_room_maze_and_swm_offline_adapter() -> None:
 
 
 def test_exabs_hybrid_solves_two_room_65_steps() -> None:
-    res = run_two_room_ablation(steps=100, batch_size=96, prefer_device="cpu")
+    res = run_two_room_ablation(steps=120, batch_size=96, prefer_device="cpu")
     base, hyb = res["baseline"], res["hybrid"]
     assert hyb["elapsed_sec"] < 15.0
     assert hyb["success_rate"] > 0.7
     assert hyb["success_rate"] > base["success_rate"]
     assert hyb["violation"] <= 0.05
     assert torch.isfinite(torch.tensor(hyb["drift_60"]))
+
+
+def test_exabs_landmark_compression_over_500_nodes() -> None:
+    torch.manual_seed(55)
+    sdf = ViabilitySDF(state_dim=8, alpha=4.0)
+    with torch.no_grad():
+        last = sdf.net[-1]
+        assert isinstance(last, torch.nn.Linear) and last.bias is not None
+        last.weight.zero_()
+        last.bias.fill_(-1.0)
+    bank = torch.randn(32, 20, 8)  # 640 nodes > 500
+    wps = graph_subgoals(sdf, 0.0, torch.randn(2, 8), torch.randn(2, 8), bank, 4, max_landmarks=64)
+    assert wps is not None and wps.shape == (2, 5, 8)
+    assert bool(ViabilitySDF.is_safe(sdf(mask_momentum(wps, 4)), 0.0).all())

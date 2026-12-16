@@ -15,7 +15,7 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible trajectories.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical validity boundary, leading to wall collisions, boundary violations, or 3D tipping.
 
-Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`54` `.py` files, `4,057` lines total, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
+Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`55` `.py` files, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
 
 ---
 
@@ -103,6 +103,14 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **Passive Port-Hamiltonian dissipation (`symplectic.py`):** Added `DissipationNet` (`gamma(q, p) >= 0` via `softplus`, Strang-splitting `p <- exp(-gamma * sub_dt) * p`) to `SymplecticPredictor(dissipative=True)` so friction and inelastic contacts are modeled passively without energy blow-up, while `cycle_residual` continues checking the reversible conservative backbone (`apply_dissipation=False`).
 - **Linear-in-`D` Sketched `SADL` (`sadl.py`):** Added `sketch_dim: int | None = 64` (Johnson–Lindenstrauss Gaussian sketch under `torch.no_grad()` when `D > sketch_dim`), removing the $O(D^3)$ bottleneck on large backbones (`D = 1024..8192`) while preserving 100% backward compatibility for `D <= 64` and strict `L2` target gradient isolation.
 
+### What Changed in `v0.3.0` (State-Dependent Control, Flow-Coupled Shield, Reversibility SDF & Zero-Leakage Audits)
+- **Zero-leakage causal CoW evaluation (`recipes/ablation_eval.py`):** Removed future `z1_v` surprise lookup from `eval_ice_adaptation`; held-out prediction now strictly uses causal adaptation surprise (`test_held_out_cow_prediction_invariance_to_z1_v`).
+- **Adaptive full-rank `SADL` sketching & full-trajectory `SIGReg` (`sadl.py`, recipes):** Clamps `eff_k = min(sketch_dim, max(4, B // 2))` so covariance stays full-rank even on small batches (`B = 16..32`), and regularizes full trajectories `z[:, 0..T]`.
+- **State-dependent generalized force $J_g(q)^T F(a)$ & gated discrete jump (`symplectic_nets.py`, `symplectic.py`):** Replaced `-q^T F(a)` with `-g(q)^T F(a)` (`g(q) = q + 0.25 * q_warp(q)`), added optional `JumpGateNet` for non-smooth contact transitions, and removed the raw `skip(x)` affine shortcut from `ResidualEncoder`.
+- **Flow-coupled CVaR Shield & symmetric Energy Distance (`intact_shielded.py`, `ablation_eval.py`):** `ShieldedPlanner.plan(..., flow_field=...)` now evaluates worst-case (fail-closed max) `ViabilitySDF` across `M` stochastic `ConditionalFlowField` branches; `eval_bimodal_branching` uses symmetric 2-sample Energy Distance instead of asymmetric `min-of-K`.
+- **Reversibility-aware `ViabilitySDF` & pure-latent `live_qa` (`viability_sdf.py`, `session_ops.py`):** Added `reversibility_margin` and `irreversibility` fusion to `self_supervised_sdf_loss` (separating smooth irreversible cliffs from reversible jumps) and removed `apply_probe` from `select_safe_action`.
+- **Fair 1:1 latent MPC baselines & $O(K^2)$ Landmark `ExAbs` (`ablation_eval.py`, `two_room_eval.py`, `exabs_graph.py`):** Replaced straight-line PD baselines with latent MPC rollouts and added deterministic farthest-point landmark compression (`max_landmarks=128`) in `graph_subgoals`.
+
 > **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
@@ -112,10 +120,10 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (28 tests: anti-collapse + 4096D sketched SADL, Port-Hamiltonian dissipation, CFM, shield, CoW, 64x64 RGB, TwoRoom, 3D SO(3), live_qa, media_analyzer)
+# 1. Run full test suite (33 tests: anti-collapse + 4096D sketched SADL, Port-Hamiltonian + J(q)^T F(a), Flow CVaR shield, Reversibility SDF, causal CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
-# 2. Static checks (ruff + mypy across all 54 .py files)
+# 2. Static checks (ruff + mypy across all 55 .py files)
 uv run ruff check .
 uv run mypy src recipes tests
 
@@ -153,7 +161,7 @@ Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
 - `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `28` deterministic tests
+- `recipes/` & `tests/` — 1:1 ablation runners and `33` deterministic tests
 
 ---
 

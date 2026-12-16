@@ -7,8 +7,7 @@ from dataclasses import dataclass
 import torch
 
 from jepa_core.dynamics import CoWFastLinear, SymplecticPredictor, ViabilitySDF
-from jepa_core.worlds import Cube3DPushWorld, TwoRoomMaze, VisualToyWorld, geodesic_angle, quat_exp
-from jepa_core.worlds.so3_math import quat_normalize
+from jepa_core.worlds import Cube3DPushWorld, TwoRoomMaze, VisualToyWorld, quat_exp
 
 
 @dataclass
@@ -60,23 +59,43 @@ def is_state_unsafe(st: torch.Tensor, b: SessionBundle) -> bool:
     return bool((phys.signed_distance(st) > 0.0).any().item())
 
 
-def select_safe_action(
-    zt: torch.Tensor, b: SessionBundle, goal_xy: list[float], goal_yaw: float, last_err: float
+def _encode_goal(
+    b: SessionBundle, goal_xy: list[float], goal_yaw: float, dev: torch.device
 ) -> torch.Tensor:
-    """5-step shielded MPC selection over candidate discrete actions."""
+    if b.c3d is not None:
+        gs = torch.zeros(1, 1, 13, device=dev)
+        gs[0, 0, :2] = torch.tensor(goal_xy[:2], device=dev)
+        gs[0, 0, 2] = b.c3d.half
+        gs[0, 0, 3:7] = quat_exp(torch.tensor([[0.0, 0.0, goal_yaw]], device=dev))[0]
+        return b.enc(gs)[1][:, 0]
+    gs = torch.zeros(1, 1, 4, device=dev)
+    gs[0, 0, :2] = torch.tensor(goal_xy[:2], device=dev)
+    if b.vis is not None:
+        imgs = b.vis.render(torch.cat([gs, gs], dim=1))
+        return b.enc(torch.cat([imgs[:, 0], imgs[:, 1]], dim=1).unsqueeze(1))[1][:, 0]
+    return b.enc(gs)[1][:, 0]
+
+
+def select_safe_action(
+    zt: torch.Tensor,
+    b: SessionBundle,
+    goal_xy: list[float],
+    goal_yaw: float,
+    last_err: float,
+    z_goal: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Pure latent shielded MPC selection over candidate discrete actions."""
     dev = zt.device
     pts = torch.tensor([-1.0, 0.0, 1.0], device=dev)
     axes = [pts, pts, torch.tensor([-0.6, 0.0, 0.6], device=dev)] if b.act_dim == 3 else [pts, pts]
     cands = torch.stack(list(torch.meshgrid(*axes, indexing="ij")), dim=-1).reshape(-1, b.act_dim)
-    g_xy = torch.tensor([goal_xy[:2]], device=dev)
+    zg = _encode_goal(b, goal_xy, goal_yaw, dev) if z_goal is None else z_goal
     zn, wm = zt.expand(cands.size(0), -1), torch.full((cands.size(0),), -1e9, device=dev)
+    q_dim = zn.size(-1) // 2
     for _ in range(7 if b.c3d is not None else 5):
         zn = b.symp.step(zn, cands) + b.cow(torch.cat([zn, cands], dim=-1), surprise=last_err)
         wm = torch.maximum(wm, b.sdf(zn))
-    err = (apply_probe(zn, b.probe_xy) - g_xy).norm(dim=-1)
-    if b.probe_q is not None:
-        g_q = quat_exp(torch.tensor([[0.0, 0.0, goal_yaw]], device=dev)).expand(cands.size(0), -1)
-        err = err + 0.6 * geodesic_angle(quat_normalize(apply_probe(zn, b.probe_q)), g_q)
+    err = (zn[:, :q_dim] - zg[:, :q_dim]).norm(dim=-1) + 0.25 * (zn - zg).norm(dim=-1)
     safe = ViabilitySDF.is_safe(wm, b.tau_max)
     penalized = err + 40.0 * torch.relu(wm - b.tau_max)
     pick = torch.where(safe.any(), err.masked_fill(~safe, float("inf")), penalized)

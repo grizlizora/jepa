@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
@@ -14,15 +15,11 @@ class ViabilitySDF(nn.Module):
 
     def __init__(self, state_dim: int, alpha: float = 4.0, hidden_dim: int = 48) -> None:
         super().__init__()
-        self.alpha = alpha
+        self.alpha, self._zero_offset = alpha, math.log(2.0)
         self.net = nn.Sequential(
-            nn.Linear(state_dim, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, hidden_dim),
-            nn.SiLU(),
-            nn.Linear(hidden_dim, 1),
+            nn.Linear(state_dim, hidden_dim), nn.SiLU(),
+            nn.Linear(hidden_dim, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, 1),
         )
-        self._zero_offset = math.log(2.0)
 
     def raw_sdf(self, s: torch.Tensor) -> torch.Tensor:
         return self.net(s).squeeze(-1)
@@ -59,11 +56,8 @@ def directional_eikonal_loss(
 
 
 def eikonal_loss(
-    sdf: ViabilitySDF,
-    s: torch.Tensor,
-    mode: str = "directional",
-    subsample: int = 32,
-    eps: float = 1e-2,
+    sdf: ViabilitySDF, s: torch.Tensor, mode: str = "directional",
+    subsample: int = 32, eps: float = 1e-2,
 ) -> torch.Tensor:
     """Lazy/Directional or Autograd Eikonal regularization."""
     if mode == "directional":
@@ -72,10 +66,30 @@ def eikonal_loss(
         flat = _subsample_states(s.detach(), subsample)
         with torch.enable_grad():
             s_req = flat.requires_grad_(True)
-            r = sdf.raw_sdf(s_req).sum()
-            grad = torch.autograd.grad(r, s_req, create_graph=True)[0]
+            grad = torch.autograd.grad(sdf.raw_sdf(s_req).sum(), s_req, create_graph=True)[0]
         return (grad.norm(dim=-1) - 1.0).square().mean()
     raise ValueError(f"Unsupported Eikonal mode={mode!r}")
+
+
+def _mad_z(x: torch.Tensor) -> torch.Tensor:
+    med = x.median()
+    mad = (x - med).abs().median().clamp_min(1e-6)
+    return ((x - med) / (1.4826 * mad)).clamp_min(0.0)
+
+
+@torch.no_grad()
+def reversibility_margin(
+    step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    z_prev: torch.Tensor,
+    z_cur: torch.Tensor,
+    cand_actions: torch.Tensor,
+) -> torch.Tensor:
+    """Minimum return distance back to z_prev over candidate actions; high = irreversible cliff."""
+    lead, d = z_cur.shape[:-1], z_cur.size(-1)
+    zp, zc = z_prev.reshape(-1, d), z_cur.reshape(-1, d)
+    n, m = zc.size(0), cand_actions.size(0)
+    z_back = step_fn(zc.repeat_interleave(m, dim=0), cand_actions.repeat(n, 1)).view(n, m, d)
+    return (z_back - zp.unsqueeze(1)).norm(dim=-1).min(dim=1).values.view(lead)
 
 
 def self_supervised_sdf_loss(
@@ -86,18 +100,24 @@ def self_supervised_sdf_loss(
     eikonal_mode: str = "directional",
     lambda_eikonal: float = 0.1,
     mad_k: float = 2.0,
+    irreversibility: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Train ViabilitySDF without simulator labels via MAD outliers + std-scaled negatives."""
+    """Train ViabilitySDF via MAD residuals + irreversibility score + std-scaled negatives."""
     flat_z = z_in.detach().reshape(-1, z_in.size(-1))
-    flat_r = residuals.detach().reshape(-1)
-    med = flat_r.median()
-    mad = (flat_r - med).abs().median().clamp_min(1e-6)
-    thresh = med + mad_k * 1.4826 * mad
+    z_r = _mad_z(residuals.detach().reshape(-1))
+    if irreversibility is None:
+        pos_lbl = (z_r > mad_k).float()
+    else:
+        score = 0.30 * torch.tanh(z_r / mad_k) + 0.70 * torch.tanh(
+            _mad_z(irreversibility.detach().reshape(-1)) / mad_k
+        )
+        pos_lbl = (score > 0.5).float()
     scale = flat_z.std(dim=0, unbiased=False).clamp_min(1e-3)
     z_neg = flat_z + sigma * scale * torch.randn_like(flat_z)
     sdf_in = torch.cat([flat_z, z_neg], dim=0)
-    sdf_lbl = torch.cat([(flat_r > thresh).float(), torch.ones_like(flat_r)], dim=0)
-    bce = F.binary_cross_entropy_with_logits(sdf.raw_sdf(sdf_in), sdf_lbl)
+    bce = F.binary_cross_entropy_with_logits(
+        sdf.raw_sdf(sdf_in), torch.cat([pos_lbl, torch.ones_like(z_r)], dim=0)
+    )
     return bce + lambda_eikonal * eikonal_loss(sdf, sdf_in, mode=eikonal_mode)
 
 

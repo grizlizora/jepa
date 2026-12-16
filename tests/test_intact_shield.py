@@ -7,6 +7,7 @@ import torch.nn.functional as F
 from torch import nn
 
 from jepa_core.dynamics import CoWFastLinear, SymplecticPredictor, ViabilitySDF, eikonal_loss
+from jepa_core.objectives import ConditionalFlowField
 from jepa_core.planners import IntentActionActor, ShieldedPlanner
 
 
@@ -70,3 +71,26 @@ def test_cow_point_ab_rollback_and_base_sha256_invariance() -> None:
     assert rolled_bad is True
     assert torch.equal(cow.fast_b, snap_a[1])
     assert cow.base_sha256() == sha_before
+
+
+def test_flow_coupled_cvar_shield_rejects_unsafe_branch() -> None:
+    torch.manual_seed(13)
+    sdf = ViabilitySDF(state_dim=2, alpha=4.0)
+    sdf.net = nn.Sequential(nn.Linear(2, 1))
+    with torch.no_grad():
+        lin = sdf.net[0]
+        assert isinstance(lin, nn.Linear)
+        lin.weight.copy_(torch.tensor([[2.0, 0.0]]))
+        lin.bias.fill_(-1.0)  # safe at x <= 0.5, unsafe for x > 0.5
+    flow = ConditionalFlowField(latent_dim=2, act_dim=2, hidden_dim=8)
+    for p in flow.parameters():
+        nn.init.zeros_(p)  # Euler keeps initial N(0, I) noise; P(x > 0.5) ~ 0.31 per branch
+    planner = ShieldedPlanner(IntentActionActor(2, 2), sdf, tau_max=0.0)
+    safe_step = lambda z, _a: z  # noqa: E731
+    z0 = torch.zeros(2, 2)
+    _, rej_det = planner.plan(z0, torch.ones(2, 2), torch.zeros(2, 2), safe_step, num_samples=8)
+    _, rej_flow = planner.plan(
+        z0, torch.ones(2, 2), torch.zeros(2, 2), safe_step,
+        num_samples=8, rounds=1, flow_field=flow, flow_branches=16,
+    )
+    assert rej_det is False and rej_flow is True

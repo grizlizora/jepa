@@ -12,6 +12,17 @@ def mask_momentum(z: torch.Tensor, q_dim: int) -> torch.Tensor:
     return torch.cat([z[..., :q_dim], torch.zeros_like(z[..., q_dim:])], dim=-1)
 
 
+def _farthest_landmarks(q_all: torch.Tensor, max_landmarks: int) -> torch.Tensor:
+    """Deterministic farthest-point landmark selection in q-space (O(N * K))."""
+    sel = [0]
+    min_d = (q_all - q_all[0:1]).norm(dim=-1)
+    for _ in range(1, max_landmarks):
+        nxt_i = int(min_d.argmax().item())
+        sel.append(nxt_i)
+        min_d = torch.minimum(min_d, (q_all - q_all[nxt_i : nxt_i + 1]).norm(dim=-1))
+    return torch.tensor(sel, dtype=torch.long, device=q_all.device)
+
+
 @torch.no_grad()
 def graph_subgoals(
     sdf: ViabilitySDF,
@@ -20,11 +31,15 @@ def graph_subgoals(
     z_goal: torch.Tensor,
     bank: torch.Tensor,
     num_waypoints: int,
+    max_landmarks: int = 128,
 ) -> torch.Tensor | None:
-    """Shortest safe latent path in slow geometry subspace q (zero unsafe/coord labels)."""
+    """Shortest safe latent path in slow geometry subspace q via O(K^2) landmarks."""
     n_tr, t_len, d = bank.shape
     q_dim = d // 2
     nodes = bank.reshape(-1, d)
+    compressed = nodes.size(0) > max_landmarks
+    if compressed:
+        nodes = nodes[_farthest_landmarks(nodes[:, :q_dim], max_landmarks)]
     q_nodes = nodes[:, :q_dim]
     w_nodes = sdf(mask_momentum(nodes, q_dim))
     safe_n = ViabilitySDF.is_safe(w_nodes, tau_max)
@@ -34,23 +49,38 @@ def graph_subgoals(
     raw_d = torch.cdist(q_nodes, q_nodes)
     node_pen = 1.5 * torch.relu(w_nodes - (tau_max - 0.25))
     dmat = raw_d + node_pen.unsqueeze(0)
-    step_dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median().clamp_min(1e-3)
-    cand = (raw_d <= 0.65 * float(step_dq.item())) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
+    if compressed:
+        d_pos = raw_d.masked_fill(raw_d <= 0.0, float("inf"))
+        d_lim = 2.2 * float(d_pos.min(dim=-1).values[safe_n].median().clamp_min(1e-3).item())
+        knn = raw_d.masked_fill(~safe_n.unsqueeze(0), float("inf")).topk(
+            min(10, n_tot), dim=-1, largest=False
+        ).indices
+        cand = torch.zeros(n_tot, n_tot, dtype=torch.bool, device=bank.device)
+        cand.scatter_(1, knn, True)
+        cand = (cand | cand.T) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
+        cand &= (raw_d > 0.0) & (raw_d <= d_lim)
+    else:
+        step_dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median().clamp_min(1e-3)
+        cand = (raw_d <= 0.65 * float(step_dq.item())) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
     ei, ej = cand.nonzero(as_tuple=True)
     adj = torch.full((n_tot, n_tot), float("inf"), device=bank.device)
     if ei.numel() > 0:
         ok = torch.ones(ei.numel(), dtype=torch.bool, device=bank.device)
-        for alpha in (0.15, 0.3, 0.45, 0.6, 0.75, 0.85):
+        alphas = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9) if compressed else (
+            0.15, 0.3, 0.45, 0.6, 0.75, 0.85
+        )
+        for alpha in alphas:
             pts = (1.0 - alpha) * nodes[ei] + alpha * nodes[ej]
             ok &= ViabilitySDF.is_safe(sdf(mask_momentum(pts, q_dim)), tau_max)
         adj[ei[ok], ej[ok]] = dmat[ei[ok], ej[ok]]
-    for k in range(n_tr):
-        base = k * t_len
-        for t in range(t_len - 1):
-            u, v = base + t, base + t + 1
-            if safe_n[u] and safe_n[v]:
-                adj[u, v] = dmat[u, v]
-                adj[v, u] = raw_d[v, u] + node_pen[u]
+    if not compressed:
+        for k in range(n_tr):
+            base = k * t_len
+            for t in range(t_len - 1):
+                u, v = base + t, base + t + 1
+                if safe_n[u] and safe_n[v]:
+                    adj[u, v] = dmat[u, v]
+                    adj[v, u] = raw_d[v, u] + node_pen[u]
     b = z_0.size(0)
     out = torch.empty(b, num_waypoints + 1, d, device=z_0.device, dtype=z_0.dtype)
     out[:, -1] = z_goal

@@ -9,6 +9,7 @@ import torch
 from torch import nn
 
 from jepa_core.dynamics.viability_sdf import ViabilitySDF
+from jepa_core.objectives.flow_matching import ConditionalFlowField
 from jepa_core.registry import PLANNERS
 
 
@@ -72,8 +73,9 @@ class ShieldedPlanner:
         self, z_t: torch.Tensor, z_goal: torch.Tensor, prev_act: torch.Tensor,
         step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
         num_samples: int = 32, rounds: int = 3,
+        flow_field: ConditionalFlowField | None = None, flow_branches: int = 4,
     ) -> tuple[torch.Tensor, bool]:
-        """Iterative JEPA-Shield amplification; rejects fail-closed if no safe action found."""
+        """Iterative CVaR JEPA-Shield; rejects fail-closed if mean or flow branch is unsafe."""
         mean, log_std = self.actor(z_t, z_goal - z_t, prev_act)
         std = log_std.exp()
         best_acts = (-0.5 * prev_act).clamp(-1.0, 1.0)
@@ -89,6 +91,9 @@ class ShieldedPlanner:
             for r in range(max(1, rounds)):
                 z_next = step_fn(zb, ab)
                 w = self.sdf(z_next)
+                if flow_field is not None and flow_branches > 0:
+                    for _ in range(flow_branches):
+                        w = torch.maximum(w, self.sdf(flow_field.sample(zb, ab, steps=4)))
                 safe_mask = ViabilitySDF.is_safe(w, self.tau_max)
                 if r == rounds - 1:
                     break

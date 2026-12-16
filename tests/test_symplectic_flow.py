@@ -77,3 +77,17 @@ def test_port_hamiltonian_dissipation_learns_friction_and_stays_passive() -> Non
                 ke = pred[..., 2:].square().sum(dim=-1)
                 assert float(ke[:, -1].mean().item()) < float(ke[:, 0].mean().item())
     assert losses[True] < losses[False] * 0.5
+
+
+def test_state_dependent_force_and_jump_gate() -> None:
+    torch.manual_seed(29)
+    symp = SymplecticPredictor(latent_dim=6, act_dim=2, dt=0.1, k_max=2, jump_gate=True)
+    q1 = torch.tensor([[0.8, -0.3, 0.2]], requires_grad=True)
+    q2 = torch.tensor([[-0.7, 0.9, -0.5]], requires_grad=True)
+    a = torch.tensor([[0.9, -0.6]])
+    a0 = torch.zeros_like(a)
+    f1 = torch.autograd.grad((symp.potential(q1, a) - symp.potential(q1, a0)).sum(), q1)[0]
+    f2 = torch.autograd.grad((symp.potential(q2, a) - symp.potential(q2, a0)).sum(), q2)[0]
+    assert float((f1 - f2).norm().item()) > 1e-4
+    out = symp.step(torch.randn(4, 6), torch.randn(4, 2))
+    assert out.shape == (4, 6) and torch.isfinite(out).all()

@@ -13,6 +13,15 @@ from jepa_core.planners import ShieldedPlanner
 from jepa_core.worlds import StochasticToyWorld
 
 
+def bimodal_batch(
+    world: StochasticToyWorld, bs: int, dev: torch.device
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Deterministic bimodal transition batch for fair 1:1 MLP vs Flow training."""
+    gen = torch.Generator(device="cpu").manual_seed(5555)
+    bt, ba, _ = world.rollout(bs, 2, gen=gen, device=dev, stochastic_branch=True)
+    return bt[:, :2], ba[:, :1]
+
+
 class Encoder(nn.Module):
     def __init__(self, obs_dim: int, hidden_dim: int, latent_dim: int) -> None:
         super().__init__()
@@ -26,88 +35,101 @@ class Encoder(nn.Module):
         return h, self.proj(h)
 
 
+class ResStep(nn.Module):
+    def __init__(self, lat: int, act: int) -> None:
+        super().__init__()
+        self.lat = lat
+        self.net = nn.Sequential(nn.Linear(lat + act, 64), nn.SiLU(), nn.Linear(64, lat))
+
+    def forward(self, x: torch.Tensor) -> torch.Tensor:
+        return x[..., : self.lat] + self.net(x)
+
+
 @torch.no_grad()
 def eval_planning_violation(
-    world: StochasticToyWorld,
-    enc: nn.Module,
-    dev: torch.device,
-    planner: ShieldedPlanner | None = None,
-    step_fn: SymplecticPredictor | None = None,
-    horizon: int = 10,
+    world: StochasticToyWorld, enc: nn.Module, dev: torch.device,
+    planner: ShieldedPlanner | None = None, step_fn: SymplecticPredictor | None = None,
+    base_pred: nn.Module | None = None, horizon: int = 10,
 ) -> float:
-    """Step real physics toward goal (1.0, 0.0) past obstacle (0.5, 0.0) and count hits."""
+    """Step real physics toward goal (0.85, 0.0) via ShieldedPlanner or unshielded MPC baseline."""
     s = torch.zeros(16, 4, device=dev)
-    s[:, 0] = 0.05
-    s[:, 1] = torch.linspace(-0.08, 0.08, 16, device=dev)
-    goal_s = torch.tensor([[1.0, 0.0, 0.0, 0.0]], device=dev).expand(16, -1)
-    _, z_goal = enc(goal_s)
-    prev_a = torch.zeros(16, 2, device=dev)
-    states = [s]
+    s[:, 0], s[:, 1] = 0.10, torch.linspace(-0.08, 0.08, 16, device=dev)
+    _, z_goal = enc(torch.tensor([[0.85, 0.0, 0.0, 0.0]], device=dev).expand(16, -1))
+    prev_a, states = torch.zeros(16, 2, device=dev), [s]
     for _ in range(horizon):
+        _, z_t = enc(s)
         if planner is not None and step_fn is not None:
-            _, z_t = enc(s)
             act, _ = planner.plan(z_t, z_goal, prev_a, step_fn.step, num_samples=32)
+        elif base_pred is not None:
+            cands = torch.rand(16, 32, 2, device=dev) * 2.0 - 1.0
+            zc = z_t.unsqueeze(1).expand(-1, 32, -1)
+            for _ in range(3):
+                zc = base_pred(torch.cat([zc, cands], dim=-1))
+            pick = (zc - z_goal.unsqueeze(1)).norm(dim=-1).argmin(dim=-1)
+            act = cands[torch.arange(16, device=dev), pick]
         else:
-            # Unshielded greedy PD baseline: steers straight toward (1.0, 0.0)
-            act = ((goal_s[:, :2] - s[:, :2]) * 2.0 - s[:, 2:4] * 0.5).clamp(-1.0, 1.0)
+            act = ((torch.tensor([[1.0, 0.0]], device=dev) - s[:, :2]) * 2.0).clamp(-1.0, 1.0)
         s = world.step(s, act, friction=0.8)
         prev_a = act
         states.append(s)
-    traj = torch.stack(states, dim=1)
-    return obstacle_violation_rate(world.signed_distance(traj) > 0.0)
+    return obstacle_violation_rate(world.signed_distance(torch.stack(states, dim=1)) > 0.0)
 
 
 @torch.no_grad()
-def eval_ice_adaptation(
-    world: StochasticToyWorld,
-    enc: nn.Module,
-    base_pred: nn.Module,
-    dev: torch.device,
-    cow: CoWFastLinear | None = None,
-    is_symp: bool = False,
-) -> float:
-    """Adapt on ice shift split (seed=9001) and evaluate on held-out split (seed=9002)."""
-    gen_ad = torch.Generator(device="cpu").manual_seed(9001)
-    ad_t, ad_a, _ = world.rollout(16, horizon=5, friction=0.05, gen=gen_ad, device=dev)
-    gen_va = torch.Generator(device="cpu").manual_seed(9002)
-    va_t, va_a, _ = world.rollout(32, horizon=5, friction=0.05, gen=gen_va, device=dev)
-    z0_v, a0_v, z1_v = enc(va_t)[1][:, 0], va_a[:, 0], enc(va_t)[1][:, 1]
-    if cow is None:
-        pred = base_pred(torch.cat([z0_v, a0_v], dim=-1))
-        return float(F.mse_loss(pred, z1_v).item())
-    assert is_symp and isinstance(base_pred, SymplecticPredictor)
+def adapt_and_predict_ice(
+    enc: nn.Module, symp: SymplecticPredictor, cow: CoWFastLinear,
+    ad_t: torch.Tensor, ad_a: torch.Tensor, va_t: torch.Tensor, va_a: torch.Tensor,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Adapt CoW strictly on ad_t and predict held-out va_t with causal surprise (zero leak)."""
     z0_a, a0_a, z1_a = enc(ad_t)[1][:, 0], ad_a[:, 0], enc(ad_t)[1][:, 1]
-    base_a = base_pred.step(z0_a, a0_a)
+    base_a = symp.step(z0_a, a0_a)
     x_ad = torch.cat([z0_a, a0_a], dim=-1)
     surp_a = float((z1_a - base_a).norm(dim=-1).mean().item())
     for _ in range(25):
         cow.guarded_adapt_step(x_ad, z1_a - base_a, surprise=surp_a, lr=0.2)
-    base_v = base_pred.step(z0_v, a0_v)
-    surp_v = float((z1_v - base_v).norm(dim=-1).mean().item())
-    pred = base_v + cow(torch.cat([z0_v, a0_v], dim=-1), surprise=surp_v)
+    z0_v, a0_v, z1_v = enc(va_t)[1][:, 0], va_a[:, 0], enc(va_t)[1][:, 1]
+    return symp.step(z0_v, a0_v) + cow(torch.cat([z0_v, a0_v], dim=-1), surprise=surp_a), z1_v
+
+
+@torch.no_grad()
+def eval_ice_adaptation(
+    world: StochasticToyWorld, enc: nn.Module, base_pred: nn.Module, dev: torch.device,
+    cow: CoWFastLinear | None = None, is_symp: bool = False,
+) -> float:
+    """Adapt on ice split (seed=9001) and evaluate on held-out split (seed=9002)."""
+    g_ad, g_va = torch.Generator("cpu").manual_seed(9001), torch.Generator("cpu").manual_seed(9002)
+    ad_t, ad_a, _ = world.rollout(16, horizon=5, friction=0.05, gen=g_ad, device=dev)
+    va_t, va_a, _ = world.rollout(32, horizon=5, friction=0.05, gen=g_va, device=dev)
+    if cow is None:
+        z0_v, a0_v, z1_v = enc(va_t)[1][:, 0], va_a[:, 0], enc(va_t)[1][:, 1]
+        return float(F.mse_loss(base_pred(torch.cat([z0_v, a0_v], dim=-1)), z1_v).item())
+    assert is_symp and isinstance(base_pred, SymplecticPredictor)
+    pred, z1_v = adapt_and_predict_ice(enc, base_pred, cow, ad_t, ad_a, va_t, va_a)
     return float(F.mse_loss(pred, z1_v).item())
 
 
 @torch.no_grad()
 def eval_bimodal_branching(
-    world: StochasticToyWorld,
-    enc: nn.Module,
-    predictor: nn.Module,
-    dev: torch.device,
-    num_samples: int = 8,
+    world: StochasticToyWorld, enc: nn.Module, predictor: nn.Module,
+    dev: torch.device, num_samples: int = 8,
 ) -> float:
-    """Evaluate stochastic_branch=True futures: min-of-K Flow-JEPA vs single-point MLP."""
+    """Symmetric 2-sample Energy Distance between K predicted and K true stochastic draws."""
     gen = torch.Generator(device="cpu").manual_seed(7777)
-    traj, acts, _ = world.rollout(
-        32, horizon=4, friction=0.8, gen=gen, device=dev, stochastic_branch=True
-    )
-    _, z = enc(traj)
-    z0, a0, z1 = z[:, 0], acts[:, 0], z[:, 1]
+    traj, acts, _ = world.rollout(32, 4, friction=0.8, gen=gen, device=dev, stochastic_branch=True)
+    s0, a0 = traj[:, 0], acts[:, 0]
+    z0 = enc(s0)[1]
+    draws = []
+    for _ in range(num_samples):
+        sign = torch.randint(0, 2, (32, 1), generator=gen, device="cpu").to(dev).float() * 2.0 - 1.0
+        noise = torch.cat([torch.zeros_like(sign), sign * 0.8], dim=-1)
+        draws.append(enc(world.step(s0, a0, friction=0.8, branch_noise=noise))[1])
+    y_mat = torch.stack(draws, dim=1)
     if isinstance(predictor, ConditionalFlowField):
-        errs = []
-        for _ in range(num_samples):
-            sample = predictor.sample(z0, a0, steps=8)
-            errs.append((sample - z1).square().mean(dim=-1))
-        return float(torch.stack(errs, dim=0).min(dim=0).values.mean().item())
-    pred = predictor(torch.cat([z0, a0], dim=-1))
-    return float(F.mse_loss(pred, z1).item())
+        x_mat = torch.stack([predictor.sample(z0, a0, steps=8) for _ in range(num_samples)], dim=1)
+    else:
+        x_mat = predictor(torch.cat([z0, a0], dim=-1)).unsqueeze(1).expand(-1, num_samples, -1)
+    d_xy = torch.cdist(x_mat, y_mat).mean(dim=(-2, -1))
+    denom = max(1, num_samples * (num_samples - 1))
+    d_xx = torch.cdist(x_mat, x_mat).sum(dim=(-2, -1)) / denom
+    d_yy = torch.cdist(y_mat, y_mat).sum(dim=(-2, -1)) / denom
+    return float((2.0 * d_xy - d_xx - d_yy).clamp_min(0.0).mean().item())
