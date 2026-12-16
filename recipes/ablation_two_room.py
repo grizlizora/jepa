@@ -49,7 +49,8 @@ def run_two_room_ablation(
         l_anti = 0.05 * dz + 0.25 * dz_q + 0.02 * sadl(h, z, dz, d_zero)
         l_qinv = 2.0 * F.mse_loss(z[..., :q_dim], enc(tv)[1][..., :q_dim])
         dq = z[:, 1:, :q_dim] - z[:, :-1, :q_dim]
-        l_eff = 1.0 * dq.square().mean() + 1.5 * F.mse_loss(dq / cfg.dt, z[:, 1:, q_dim:])
+        p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]
+        l_eff = 1.0 * dq.square().mean() + 1.5 * F.mse_loss(dq / cfg.dt, p_vel)
         l_symp = 3.0 * F.mse_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach())
         l_symp = l_symp + 3.0 * F.mse_loss(symp.rollout(z[:, 0], acts), z[:, 1:].detach())
         prev_a = torch.cat([torch.zeros_like(acts[:, :1]), acts[:, :-1]], dim=1)
@@ -90,8 +91,10 @@ def run_two_room_ablation(
         clean_zv = mask_momentum(zv[:, 1:-1][vs & ~((vrev > 0.20).cumsum(dim=1) > 0)], q_dim)
         tau_max = calibrate_conformal_tau(sdf, clean_zv, alpha=0.05)
         bank = z_tr[:, ::2]
+    seed_everything(cfg.seed)
     base = eval_two_room(maze, enc, symp, None, None, dev, horizon=75)
     exabs = ExAbsHierarchicalPlanner(actor, sdf, symp.step, tau_max=tau_max, lookahead=4)
+    seed_everything(cfg.seed)
     hyb = eval_two_room(maze, enc, symp, exabs, bank, dev, horizon=75)
     hyb["elapsed_sec"] = time.perf_counter() - t0
     return {"baseline": base, "hybrid": hyb}

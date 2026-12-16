@@ -72,7 +72,7 @@ q_dot = (z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / symp.dt
 loss_dyn = (
     0.03 * d_z
     + 0.01 * sadl(h[:, 0], z[:, 0], d_z, d_zero)
-    + F.mse_loss(q_dot, z[:, 1:, q_dim:])
+    + F.mse_loss(q_dot, symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:])
     + F.mse_loss(symp.rollout(z[:, 0], acts), z[:, 1:].detach())
     + 0.3 * cfm_loss(flow, z[:, :-1], acts, z[:, 1:].detach())
 )

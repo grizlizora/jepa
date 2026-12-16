@@ -99,7 +99,8 @@ class SymplecticPredictor(nn.Module):
             p_half, m_q = self._coriolis_half(q, p, a, sub_dt)
             if self.dissipative and apply_dissipation:
                 p_half = p_half * torch.exp(-self.dissipation_rate(q, p_half) * sub_dt)
-            q = q + sub_dt * m_q * p_half
+            q_mid = q + 0.5 * sub_dt * m_q * p_half
+            q = q + sub_dt * self.inv_mass(q_mid) * p_half
             p = p_half - 0.5 * sub_dt * self._grad_h_q(q, p_half, a)
         out = torch.cat([q, p], dim=-1)
         return out + self.jump(q, p, a) if (self.jump and apply_dissipation) else out

@@ -45,6 +45,7 @@ def test_world_session_shield_fault_cow_and_rollback() -> None:
 
     safe_res = sess.plan_step([0.38, 0.40], steps=4)
     assert safe_res["violations"] == 0
+    assert sess.b.cow._anchor.x is not None
 
     sess.fault("apply", "FRICTION_SHIFT")
     f_res = sess.plan_step([0.38, 0.40], steps=6)

@@ -76,7 +76,8 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         opt.zero_grad()
         _, z = enc(obs_in)
         q_dot = (z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / dt
-        l_dyn = 0.03 * sig(z[:, 0]) + 1.5 * F.mse_loss(q_dot, z[:, 1:, q_dim:])
+        p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]
+        l_dyn = 0.03 * sig(z[:, 0]) + 1.5 * F.mse_loss(q_dot, p_vel)
         l_dyn = l_dyn + 4.0 * F.mse_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach())
         check_finite(l_dyn, "live_qa_train").backward()
         opt.step()
@@ -113,7 +114,7 @@ def train_session_models(world_name: str, seed: int, dev: torch.device) -> Sessi
         (bce + 0.01 * directional_eikonal_loss(sdf, sx)).backward()
         sopt.step()
     with torch.no_grad():
-        alpha = 0.35 if (c3d is not None or vis is not None) else 0.20
+        alpha = 0.15 if c3d is not None else (0.35 if vis is not None else 0.20)
         tau_max = calibrate_conformal_tau(sdf, z_cln, alpha=alpha)
     return SessionBundle(
         c3d=c3d, vis=vis, maze=maze, enc=enc, symp=symp, sdf=sdf,

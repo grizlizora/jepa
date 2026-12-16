@@ -29,7 +29,7 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 | **4. Manifold Validity** | Blind latent planning (no physical barrier) | **Self-Supervised 4D `State-SDF` + Conformal `tau_max` + `Fail-Closed Shield`:** learns hazard boundaries *without* oracle safety labels via anomaly signals + directional Eikonal regularization |
 | **5. Inference Adaptation** | Static frozen weights on distribution shift | **`CoW Fast Weights` (Point-A/B Rollback):** guarded local adaptation on high prediction error (`FRICTION_SHIFT`, `OCCLUSION`) with `base_sha256` immutability |
 | **6. Long-Horizon Control** | Greedy short-horizon MPC/CEM | **`ExAbs` Latent Subgoal Graph + Iterative Shield:** builds execution-aware subgoal graphs for 65-step maze navigation (`TwoRoom`) |
-| **7. 3D Rotations** | Euler angles / unconstrained vectors | **Exact `SO(3)` Unit Quaternions:** Hamilton product, `exp(0.5 * rotvec)` with Taylor guard, and geodesic angle loss |
+| **7. 3D Rotations** | Euler angles / unconstrained vectors | **3D `SO(3)` Simulator & Euclidean Latent:** exact `SO(3)` unit quaternions (`exp(0.5 * rotvec)`) & geodesic angle metrics in the 3D physics world, paired with a compact Euclidean $\mathbb{R}^{16}$ phase-space predictor |
 
 ---
 
@@ -39,13 +39,13 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 - `SIGReg` matches projected latent slices of `z` to an isotropic Gaussian prior, removing `EMA` / `stop-gradient` teacher-student asymmetry.
 - `SADL` (*Supply and Demand Loss*) is gradient-isolated so it explicitly prevents backbone `h` collapse even when `z` is artificially Gaussianized, and uses **Johnson–Lindenstrauss random-projection sketching** (`sketch_dim=64`) when `D > 64` to reduce complexity from $O(D^3)$ to **$O(B \cdot D \cdot k + k^3)$** (verified up to `D = 4096`).
 
-### B. Control-Affine Port-Hamiltonian Dynamics (`q_dot = p`, Passive Dissipation)
+### B. Control-Affine Port-Hamiltonian Dynamics ($\dot{q} = M^{-1}(q)p$, Passive Dissipation)
 - Instead of unconstrained MLP step transitions `z_{t+1} = z_t + MLP(z_t, a_t)`, the predictor separates generalized coordinates `q` and momenta `p`, combining a control-affine Hamiltonian potential `V_int(q) - q^T F(a)` with a **passive Port-Hamiltonian Strang-splitting dissipation step** `p <- exp(-gamma(q, p) * dt) * p` (`gamma >= 0` via `DissipationNet`).
-- This models real-world friction and inelastic contacts passively (zero energy blow-up) while preserving phase-space structure across long horizons (`20–65` steps) and 3D `SO(3)` rotations.
+- This models real-world friction and inelastic contacts passively (zero energy blow-up) while preserving phase-space structure across long horizons (`20–65` steps) and 3D `SO(3)` benchmark rollouts.
 
 ### C. Self-Supervised 4D `State-SDF` & Fail-Closed Shield
 - Rather than relying on simulator `unsafe` oracle labels during training, `ViabilitySDF` discovers physical hazards **self-supervised** from trajectory discontinuities (e.g., velocity/direction reversals under constant action) and shapes the barrier using a **directional Eikonal loss** (no second-order graph bloat).
-- A conformal threshold `tau_max` is calibrated on clean validation trajectories (`calibrate_conformal_tau`), and the iterative **Fail-Closed Shield** rejects any candidate action sequence whose rollout exceeds `tau_max`.
+- A split-conformal threshold `tau_max` is calibrated on clean validation trajectories (`calibrate_conformal_tau`) providing a finite-sample bound on the **False Positive Rate ($\le \alpha$)** (paired with `update_conformal_tau` ACI under distribution shift), and the iterative **Fail-Closed Shield** rejects any candidate action sequence whose rollout exceeds `tau_max`.
 
 ### D. `CoW` Fast Weights & `base_sha256` Immutability
 - When runtime physics shifts unexpectedly (e.g. `FRICTION_SHIFT` or `OCCLUSION`), `CoWFastWeights` activates a low-rank/residual fast branch with hysteresis and damped rejection, while keeping base weights cryptographically verifiable (`base_sha256` unchanged after `Point-A/B` rollback).

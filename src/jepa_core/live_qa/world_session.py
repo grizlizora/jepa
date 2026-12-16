@@ -61,8 +61,7 @@ class WorldSession:
     @torch.no_grad()
     def raw_action(self, action: list[float]) -> dict[str, Any]:
         if len(action) != self.b.act_dim:
-            msg = f"Expected action len {self.b.act_dim} for '{self.world_name}', got {len(action)}"
-            raise ValueError(msg)
+            raise ValueError(f"Expected action len {self.b.act_dim} for '{self.world_name}'")
         act = torch.tensor([action], device=self.dev, dtype=torch.float32)
         zn, wmax = self._encode_cur(self.state), torch.tensor(-1e9, device=self.dev)
         sim_st, phys_bad = self.state, False
@@ -95,6 +94,8 @@ class WorldSession:
             self.violations += int(is_state_unsafe(nxt, self.b))
             zp, zr = self.b.symp.step(zt, act), self._encode_cur(nxt, prev_st=self.state)
             za, surp = torch.cat([zt, act], -1), float((zr - zp).norm().item())
+            if surp <= self.b.cow.tau_enter:
+                self.b.cow.record_anchor(za, zr - zp)
             self.last_cow_err, _ = self.b.cow.guarded_adapt_step(za, zr - zp, surp, lr=0.08)
             self.state, self.step_idx = nxt, self.step_idx + 1
             self._hist.append(nxt.clone())

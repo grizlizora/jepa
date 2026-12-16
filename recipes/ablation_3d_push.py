@@ -74,7 +74,8 @@ def _train_hybrid_3d(
         dz = sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1)
         l_anti = 0.03 * dz + 0.015 * sadl(h, z, dz, d_zero)
         q_dot = (z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / cfg.dt
-        l_eff = 1.5 * F.mse_loss(q_dot, z[:, 1:, q_dim:])
+        p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]
+        l_eff = 1.5 * F.mse_loss(q_dot, p_vel)
         l_symp = 4.0 * F.mse_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach())
         l_symp = l_symp + 4.0 * F.mse_loss(symp.rollout(z[:, 0], acts), z[:, 1:].detach())
         l_flow = 0.3 * cfm_loss(flow, z[:, :-1], acts, z[:, 1:].detach())

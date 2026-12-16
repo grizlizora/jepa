@@ -81,7 +81,8 @@ def analyze_media(
         zf, hf = z.reshape(num_frames, lat), h.reshape(num_frames, h.size(-1))
         dz = sigreg(zf)
         l_anti = 0.5 * dz + 0.1 * sadl(hf, zf, dz, d_zero)
-        l_eff = 1.0 * F.mse_loss((z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / dt, z[:, 1:, q_dim:])
+        p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]
+        l_eff = 1.0 * F.mse_loss((z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / dt, p_vel)
         l_symp = 2.0 * F.smooth_l1_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach(), beta=0.25)
         check_finite(l_anti + l_eff + l_symp, "media_dyn_loss").backward()
         opt.step()

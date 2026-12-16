@@ -135,6 +135,8 @@ def test_non_separable_coriolis_grad_h_q_depends_on_p() -> None:
     assert torch.isfinite(symp_aniso._grad_h_q(q, p1, a)).all()
     symp_iso = SymplecticPredictor(6, 2, anisotropic_mass=False)
     assert torch.allclose(symp_iso._grad_h_q(q, p1, a), symp_iso._grad_h_q(q, p0, a))
+    cyc = symp_aniso.cycle_residual(torch.cat([q, p1], dim=-1), a)
+    assert torch.isfinite(cyc).all() and float(cyc.max().item()) < 1e-2
 
 
 def test_flow_rollout_branches_shape_and_diversity() -> None:
