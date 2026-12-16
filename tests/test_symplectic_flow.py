@@ -45,3 +45,35 @@ def test_flow_matching_captures_bimodal_futures_without_averaging() -> None:
     assert (samples[:, 1] > 1.0).any() and (samples[:, 1] < -1.0).any()
     assert float(samples[:, 1].abs().mean().item()) > 1.0
     assert float(F.mse_loss(samples[:, 0], torch.zeros(64)).item()) < 0.5
+
+
+def test_port_hamiltonian_dissipation_learns_friction_and_stays_passive() -> None:
+    torch.manual_seed(21)
+    dt, steps = 0.2, 12
+    q, p = torch.randn(32, 2), torch.randn(32, 2)
+    traj_list = [torch.cat([q, p], dim=-1)]
+    for _ in range(steps):
+        p = 0.85 * p - dt * q
+        q = q + dt * p
+        traj_list.append(torch.cat([q, p], dim=-1))
+    traj = torch.stack(traj_list, dim=1)
+    acts = torch.zeros(32, steps, 2)
+
+    losses: dict[bool, float] = {}
+    for diss in (False, True):
+        model = SymplecticPredictor(latent_dim=4, act_dim=2, dt=dt, k_max=1, dissipative=diss)
+        assert (model.dissipation_rate(traj[:, 0, :2], traj[:, 0, 2:]) >= 0.0).all()
+        opt = torch.optim.Adam(model.parameters(), lr=2e-2)
+        for _ in range(80):
+            opt.zero_grad()
+            pred = model.rollout(traj[:, 0], acts)
+            F.mse_loss(pred, traj[:, 1:]).backward()
+            opt.step()
+        with torch.no_grad():
+            pred = model.rollout(traj[:, 0], acts)
+            losses[diss] = float(F.mse_loss(pred, traj[:, 1:]).item())
+            if diss:
+                assert (model.dissipation_rate(traj[:, 0, :2], traj[:, 0, 2:]) >= 0.0).all()
+                ke = pred[..., 2:].square().sum(dim=-1)
+                assert float(ke[:, -1].mean().item()) < float(ke[:, 0].mean().item())
+    assert losses[True] < losses[False] * 0.5

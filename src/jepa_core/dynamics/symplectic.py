@@ -3,9 +3,25 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 from torch import nn
 
 from jepa_core.registry import PREDICTORS
+
+
+class DissipationNet(nn.Module):
+    """Passive Port-Hamiltonian damping gamma(q, p) >= 0."""
+
+    def __init__(self, q_dim: int, hidden_dim: int = 32) -> None:
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0xD155 + q_dim)
+            self.fc1 = nn.Linear(2 * q_dim, hidden_dim)
+            self.fc2 = nn.Linear(hidden_dim, q_dim)
+            nn.init.constant_(self.fc2.bias, -3.0)
+
+    def forward(self, q: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+        return F.softplus(self.fc2(F.silu(self.fc1(torch.cat([q, p], dim=-1)))))
 
 
 class PotentialNet(nn.Module):
@@ -46,16 +62,22 @@ class SymplecticPredictor(nn.Module):
         k_max: int = 4,
         hidden_dim: int = 48,
         nonlinear_act: bool = False,
+        dissipative: bool = True,
     ) -> None:
         super().__init__()
         if latent_dim % 2 != 0:
             raise ValueError(f"latent_dim must be even, got {latent_dim}")
-        self.q_dim = latent_dim // 2
-        self.dt = dt
-        self.k_max = k_max
+        self.q_dim, self.dt, self.k_max, self.dissipative = latent_dim // 2, dt, k_max, dissipative
         self.potential = PotentialNet(
             self.q_dim, act_dim, hidden_dim=hidden_dim, nonlinear_act=nonlinear_act
         )
+        self.dissipation = DissipationNet(self.q_dim) if dissipative else None
+
+    def dissipation_rate(self, q: torch.Tensor, p: torch.Tensor) -> torch.Tensor:
+        """Return non-negative damping rate gamma(q, p) >= 0 (zeros when conservative)."""
+        if not self.dissipative or self.dissipation is None:
+            return torch.zeros_like(p)
+        return self.dissipation(q, p)
 
     def _grad_v(self, q: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
         need_graph = torch.is_grad_enabled()
@@ -73,14 +95,20 @@ class SymplecticPredictor(nn.Module):
         return max(1, min(self.k_max, 1 + int(round(level * (self.k_max - 1)))))
 
     def step(
-        self, z: torch.Tensor, a: torch.Tensor, surprise: torch.Tensor | None = None
+        self,
+        z: torch.Tensor,
+        a: torch.Tensor,
+        surprise: torch.Tensor | None = None,
+        apply_dissipation: bool = True,
     ) -> torch.Tensor:
-        """Single macro-step decomposed into K(tau) Velocity Verlet sub-steps."""
+        """Single macro-step decomposed into K(tau) Port-Hamiltonian Strang sub-steps."""
         q, p = z[..., : self.q_dim], z[..., self.q_dim :]
         k = self.adaptive_steps(surprise)
         sub_dt = self.dt / k
         for _ in range(k):
             p_half = p - 0.5 * sub_dt * self._grad_v(q, a)
+            if self.dissipative and apply_dissipation:
+                p_half = p_half * torch.exp(-self.dissipation_rate(q, p_half) * sub_dt)
             q = q + sub_dt * p_half
             p = p_half - 0.5 * sub_dt * self._grad_v(q, a)
         return torch.cat([q, p], dim=-1)
@@ -88,10 +116,10 @@ class SymplecticPredictor(nn.Module):
     def cycle_residual(
         self, z: torch.Tensor, a: torch.Tensor, surprise: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Forward-backward symplectic cycle consistency ||rev_step(step(z, a)) - z||^2."""
-        z_fwd = self.step(z, a, surprise=surprise)
+        """Forward-backward conservative cycle consistency ||rev_step(step(z, a)) - z||^2."""
+        z_fwd = self.step(z, a, surprise=surprise, apply_dissipation=False)
         z_rev_in = torch.cat([z_fwd[..., : self.q_dim], -z_fwd[..., self.q_dim :]], dim=-1)
-        z_back = self.step(z_rev_in, a, surprise=surprise)
+        z_back = self.step(z_rev_in, a, surprise=surprise, apply_dissipation=False)
         z_rec = torch.cat([z_back[..., : self.q_dim], -z_back[..., self.q_dim :]], dim=-1)
         return (z_rec - z).square().mean(dim=-1)
 

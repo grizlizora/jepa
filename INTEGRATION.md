@@ -10,7 +10,7 @@
 
 Before wiring modules together, follow these four exact contracts:
 
-1. **Compact even-sized latent `z` (`D_z % 2 == 0`):** Project high-dimensional backbone features (`768–1280D`) down to a compact latent (`D_z = 16..64`) where `q = z[..., :D_z//2]` (slow geometry) and `p = z[..., D_z//2:]` (fast momentum). This keeps `SADL` (`O(D^3)`), `directional_eikonal_loss`, and `CoWFastLinear` millisecond-fast on `CPU / MPS`.
+1. **Compact even-sized latent `z` (`D_z % 2 == 0`) & $O(D)$ Sketched `SADL`:** Project high-dimensional backbone features (`768–4096D`) into a compact latent (`D_z = 16..64`) where `q = z[..., :D_z//2]` (slow geometry) and `p = z[..., D_z//2:]` (fast momentum). `SADL(sketch_dim=64)` automatically switches to $O(B \cdot D \cdot k + k^3)$ Johnson–Lindenstrauss random sketching whenever `D > 64`, so you can attach `SADL` directly to raw `768–4096D` backbone representations `h` without hitting an $O(D^3)$ bottleneck. `SymplecticPredictor(dissipative=True)` also includes passive Port-Hamiltonian damping (`gamma(q, p) >= 0`) for real-world friction and inelastic contacts.
 2. **Use `torch.no_grad()` (NOT `torch.inference_mode()`):** `SymplecticPredictor.step()`, `ShieldedPlanner.plan()`, and `CoWFastLinear.guarded_adapt_step()` internally invoke `torch.autograd.grad` inside `torch.enable_grad()`, which works cleanly under `torch.no_grad()` (with zero 2nd-order graph leaks in `v0.2.0`), whereas `torch.inference_mode()` disables autograd completely.
 3. **Keep `ViabilitySDF` and `SIGReg` in `FP32`:** `calibrate_conformal_tau` and `SIGReg` run in `FP32` for numerical stability.
 4. **Reset `CoWFastLinear` between episodes:** Call `cow.reset_fast_weights()` (or `cow.rollback_point_a(snap)`) at episode boundaries.

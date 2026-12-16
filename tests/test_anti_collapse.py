@@ -37,3 +37,23 @@ def test_sadl_penalizes_collapsed_h_even_when_z_is_gaussian() -> None:
     l_collapsed = sadl(h_collapsed, z_gauss, d_z, d_zero)
     assert float(l_collapsed.item()) > float(l_healthy.item()) * 10.0
     assert rankme(h_healthy) > rankme(h_collapsed) * 5.0
+
+
+def test_sketched_sadl_high_dim_4096_linear_and_detects_collapse() -> None:
+    torch.manual_seed(3)
+    h_healthy = torch.randn(32, 4096, requires_grad=True)
+    h_collapsed = (
+        torch.randn(32, 1) @ torch.ones(1, 4096) + 1e-4 * torch.randn(32, 4096)
+    ).requires_grad_(True)
+    z = torch.randn(32, 64, requires_grad=True)
+    sigreg = SIGReg(knots=17, num_proj=128)
+    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5, sketch_dim=64)
+    d_zero, d_z = sigreg(torch.zeros_like(z)), sigreg(z)
+
+    l_healthy = sadl(h_healthy, z, d_z, d_zero)
+    l_collapsed = sadl(h_collapsed, z, d_z, d_zero)
+    assert torch.isfinite(l_healthy) and torch.isfinite(l_collapsed)
+    assert check_grad_isolation(l_collapsed, z)
+    g_h = torch.autograd.grad(l_healthy, h_healthy, retain_graph=True)[0]
+    assert torch.isfinite(g_h).all()
+    assert float(l_collapsed.item()) > float(l_healthy.item()) * 10.0

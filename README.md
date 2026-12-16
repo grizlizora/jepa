@@ -23,8 +23,8 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 
 | Axis | Conventional Market JEPA | Hybrid JEPA Core (This Repository) |
 | :--- | :--- | :--- |
-| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **`SIGReg` + Gradient-Isolated `SADL`:** enforces isotropic Gaussian statistics on `z` while penalizing collapsed backbone `h` |
-| **2. Latent Structure** | Monolithic flat latent vector | **Orthogonal `q/p` Separation + `Control-Affine Symplectic`:** `V_int(q) - q^T F(a)` with `q_dot = p` and multi-step rollout consistency |
+| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **`SIGReg` + Gradient-Isolated $O(D)$ Sketched `SADL`:** enforces isotropic Gaussian statistics on `z` while penalizing collapsed backbone `h` linearly in `D` (`sketch_dim=64`, tested at `D=4096`) |
+| **2. Latent Structure** | Monolithic flat latent vector | **Orthogonal `q/p` Separation + `Port-Hamiltonian Symplectic`:** `V_int(q) - q^T F(a)` with passive dissipation `exp(-gamma(q,p)*dt)` (`gamma >= 0`) and multi-step rollout consistency |
 | **3. Uncertain Futures** | Single-point MSE regression (averages branches) | **`ConditionalFlowField` (`CFM`):** captures bimodal/multimodal trajectories without averaging incompatible paths |
 | **4. Manifold Validity** | Blind latent planning (no physical barrier) | **Self-Supervised 4D `State-SDF` + Conformal `tau_max` + `Fail-Closed Shield`:** learns hazard boundaries *without* oracle safety labels via anomaly signals + directional Eikonal regularization |
 | **5. Inference Adaptation** | Static frozen weights on distribution shift | **`CoW Fast Weights` (Point-A/B Rollback):** guarded local adaptation on high prediction error (`FRICTION_SHIFT`, `OCCLUSION`) with `base_sha256` immutability |
@@ -35,13 +35,13 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 
 ## 3. Mathematical & Logical Foundations
 
-### A. Anti-Collapse Without Teacher-Student Heuristics (`SIGReg + SADL`)
+### A. Anti-Collapse Without Teacher-Student Heuristics (`SIGReg + Sketched SADL`)
 - `SIGReg` matches projected latent slices of `z` to an isotropic Gaussian prior, removing `EMA` / `stop-gradient` teacher-student asymmetry.
-- `SADL` (*Supply and Demand Loss*) is gradient-isolated so it explicitly prevents backbone `h` collapse even when `z` is artificially Gaussianized.
+- `SADL` (*Supply and Demand Loss*) is gradient-isolated so it explicitly prevents backbone `h` collapse even when `z` is artificially Gaussianized, and uses **Johnson–Lindenstrauss random-projection sketching** (`sketch_dim=64`) when `D > 64` to reduce complexity from $O(D^3)$ to **$O(B \cdot D \cdot k + k^3)$** (verified up to `D = 4096`).
 
-### B. Control-Affine Symplectic Dynamics (`q_dot = p`)
-- Instead of unconstrained MLP step transitions `z_{t+1} = z_t + MLP(z_t, a_t)`, the predictor separates generalized coordinates `q` and momenta `p`, learning a control-affine Hamiltonian potential `V_int(q) - q^T F(a)` trained with both 1-step and multi-step `rollout` supervision.
-- This preserves phase-space structure across long horizons (`20–65` steps) and 3D `SO(3)` rotations.
+### B. Control-Affine Port-Hamiltonian Dynamics (`q_dot = p`, Passive Dissipation)
+- Instead of unconstrained MLP step transitions `z_{t+1} = z_t + MLP(z_t, a_t)`, the predictor separates generalized coordinates `q` and momenta `p`, combining a control-affine Hamiltonian potential `V_int(q) - q^T F(a)` with a **passive Port-Hamiltonian Strang-splitting dissipation step** `p <- exp(-gamma(q, p) * dt) * p` (`gamma >= 0` via `DissipationNet`).
+- This models real-world friction and inelastic contacts passively (zero energy blow-up) while preserving phase-space structure across long horizons (`20–65` steps) and 3D `SO(3)` rotations.
 
 ### C. Self-Supervised 4D `State-SDF` & Fail-Closed Shield
 - Rather than relying on simulator `unsafe` oracle labels during training, `ViabilitySDF` discovers physical hazards **self-supervised** from trajectory discontinuities (e.g., velocity/direction reversals under constant action) and shapes the barrier using a **directional Eikonal loss** (no second-order graph bloat).
@@ -99,6 +99,10 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **Scale-free Weber–Fechner + LOO MAD gate (`media_features.py`):** Replaced hardcoded absolute floors in `loo_inliers` with relative Leave-One-Out median/MAD + Weber–Fechner ratio (`> weber_ratio * max(med_t, 1e-6)`), avoiding false positives on static sensor noise, camera pan, or gradual lighting ramps while catching teleports, occlusions, and scene cuts (`12/12` on the external `dinov2-small` live QA matrix).
 - **Strict action-dim validation (`world_session.py`):** `raw_action` raises a clear `ValueError` on mismatched action vector dimensions before model execution.
 
+### What Changed in `v0.2.2` (Port-Hamiltonian Dissipation & $O(D)$ Sketched `SADL`, FIX #14)
+- **Passive Port-Hamiltonian dissipation (`symplectic.py`):** Added `DissipationNet` (`gamma(q, p) >= 0` via `softplus`, Strang-splitting `p <- exp(-gamma * sub_dt) * p`) to `SymplecticPredictor(dissipative=True)` so friction and inelastic contacts are modeled passively without energy blow-up, while `cycle_residual` continues checking the reversible conservative backbone (`apply_dissipation=False`).
+- **Linear-in-`D` Sketched `SADL` (`sadl.py`):** Added `sketch_dim: int | None = 64` (Johnson–Lindenstrauss Gaussian sketch under `torch.no_grad()` when `D > sketch_dim`), removing the $O(D^3)$ bottleneck on large backbones (`D = 1024..8192`) while preserving 100% backward compatibility for `D <= 64` and strict `L2` target gradient isolation.
+
 > **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
@@ -108,7 +112,7 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (26 tests: anti-collapse, symplectic, CFM, shield, CoW, 64x64 RGB, TwoRoom, 3D SO(3), live_qa, media_analyzer)
+# 1. Run full test suite (28 tests: anti-collapse + 4096D sketched SADL, Port-Hamiltonian dissipation, CFM, shield, CoW, 64x64 RGB, TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
 # 2. Static checks (ruff + mypy across all 54 .py files)
@@ -149,7 +153,7 @@ Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
 - `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `26` deterministic tests
+- `recipes/` & `tests/` — 1:1 ablation runners and `28` deterministic tests
 
 ---
 

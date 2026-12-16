@@ -41,22 +41,44 @@ def canonical_capacity(
     )
 
 
+def _sketch(x: torch.Tensor, sketch_dim: int | None) -> torch.Tensor:
+    """Johnson-Lindenstrauss random Gaussian sketch when D > sketch_dim (O(D) complexity)."""
+    if sketch_dim is None or x.size(1) <= sketch_dim:
+        return x
+    with torch.no_grad():
+        proj = torch.randn(x.size(1), sketch_dim, device=x.device, dtype=x.dtype) / math.sqrt(
+            sketch_dim
+        )
+    return x @ proj
+
+
 @OBJECTIVES.register("sadl")
 class SADL(nn.Module):
     """One-sided capacity bridge: gradients flow into H only, never Z (L2)."""
 
     def __init__(
-        self, snr: float = 9.0, ridge: float = 1e-3, alpha: float = 0.5, eps: float = 1e-6
+        self,
+        snr: float = 9.0,
+        ridge: float = 1e-3,
+        alpha: float = 0.5,
+        eps: float = 1e-6,
+        sketch_dim: int | None = 64,
     ) -> None:
         super().__init__()
-        self.snr, self.ridge, self.alpha, self.eps = snr, ridge, alpha, eps
+        self.snr, self.ridge, self.alpha, self.eps, self.sketch_dim = (
+            snr,
+            ridge,
+            alpha,
+            eps,
+            sketch_dim,
+        )
 
     def forward(
         self, h: torch.Tensor, z: torch.Tensor, d_z: torch.Tensor, d_zero: torch.Tensor
     ) -> torch.Tensor:
         with fp32_context(h.device):
-            hf = h.reshape(-1, h.size(-1)).float()
-            zf = z.detach().reshape(-1, z.size(-1)).float()
+            hf = _sketch(h.reshape(-1, h.size(-1)).float(), self.sketch_dim)
+            zf = _sketch(z.detach().reshape(-1, z.size(-1)).float(), self.sketch_dim)
             supply = torch.minimum(
                 excitation_capacity(hf, self.snr, self.eps),
                 canonical_capacity(hf, zf, self.ridge, self.snr, self.eps),
