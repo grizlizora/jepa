@@ -3,11 +3,16 @@
 from __future__ import annotations
 
 import math
-from collections.abc import Callable
 
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from jepa_core.dynamics.viability_ops import (
+    calibrate_conformal_tau,
+    reversibility_margin,
+    update_conformal_tau,
+)
 
 
 class ViabilitySDF(nn.Module):
@@ -77,21 +82,6 @@ def _mad_z(x: torch.Tensor) -> torch.Tensor:
     return ((x - med) / (1.4826 * mad)).clamp_min(0.0)
 
 
-@torch.no_grad()
-def reversibility_margin(
-    step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
-    z_prev: torch.Tensor,
-    z_cur: torch.Tensor,
-    cand_actions: torch.Tensor,
-) -> torch.Tensor:
-    """Minimum return distance back to z_prev over candidate actions; high = irreversible cliff."""
-    lead, d = z_cur.shape[:-1], z_cur.size(-1)
-    zp, zc = z_prev.reshape(-1, d), z_cur.reshape(-1, d)
-    n, m = zc.size(0), cand_actions.size(0)
-    z_back = step_fn(zc.repeat_interleave(m, dim=0), cand_actions.repeat(n, 1)).view(n, m, d)
-    return (z_back - zp.unsqueeze(1)).norm(dim=-1).min(dim=1).values.view(lead)
-
-
 def self_supervised_sdf_loss(
     sdf: ViabilitySDF,
     z_in: torch.Tensor,
@@ -121,12 +111,12 @@ def self_supervised_sdf_loss(
     return bce + lambda_eikonal * eikonal_loss(sdf, sdf_in, mode=eikonal_mode)
 
 
-@torch.no_grad()
-def calibrate_conformal_tau(
-    sdf: ViabilitySDF, z_val: torch.Tensor, alpha: float = 0.05
-) -> float:
-    """Finite-sample split-conformal viability threshold tau_max on val latents (L4)."""
-    w = sdf(z_val.reshape(-1, z_val.size(-1)).float())
-    n = w.numel()
-    q = min(1.0, max(0.0, math.ceil((n + 1) * (1.0 - alpha)) / max(1, n)))
-    return float(torch.quantile(w, q).item())
+__all__ = [
+    "ViabilitySDF",
+    "calibrate_conformal_tau",
+    "directional_eikonal_loss",
+    "eikonal_loss",
+    "reversibility_margin",
+    "self_supervised_sdf_loss",
+    "update_conformal_tau",
+]

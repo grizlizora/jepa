@@ -40,6 +40,25 @@ class ConditionalFlowField(nn.Module):
             z = z + dt * self.forward(z, tau, z_t, a_t)
         return z
 
+    @torch.no_grad()
+    def rollout_branches(
+        self,
+        z0: torch.Tensor,
+        actions: torch.Tensor,
+        num_branches: int = 4,
+        steps: int = 6,
+    ) -> torch.Tensor:
+        """Roll out M stochastic trajectory branches [B, M, T, D] from z0 [B, D]."""
+        bs, horizon, act_dim = actions.shape
+        d = z0.size(-1)
+        z_cur = z0.unsqueeze(1).expand(-1, num_branches, -1).reshape(bs * num_branches, d)
+        traj = []
+        for t in range(horizon):
+            a_t = actions[:, t].unsqueeze(1).expand(-1, num_branches, -1).reshape(-1, act_dim)
+            z_cur = self.sample(z_cur, a_t, steps=steps)
+            traj.append(z_cur.view(bs, num_branches, d))
+        return torch.stack(traj, dim=2)
+
 
 @OBJECTIVES.register("cfm")
 def cfm_loss(

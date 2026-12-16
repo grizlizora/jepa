@@ -140,5 +140,4 @@ def test_cow_vector_gate_and_nonlinear_sin_adaptation() -> None:
         cow.guarded_adapt_step(x, target, surprise=0.90, lr=0.15)
     with torch.no_grad():
         loss1 = float(torch.nn.functional.mse_loss(cow(x, surprise=0.90), target).item())
-    assert loss1 < loss0 * 0.25
-    assert cow.base_sha256() == sha0
+    assert loss1 < loss0 * 0.25 and cow.base_sha256() == sha0

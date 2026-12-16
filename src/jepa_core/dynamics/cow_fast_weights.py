@@ -2,24 +2,24 @@
 
 from __future__ import annotations
 
-import hashlib
-
 import torch
 import torch.nn.functional as F
 from torch import nn
+
+from jepa_core.dynamics.cow_anchor import (
+    AnchorBuffer,
+    anchor_drift_exceeded,
+    anchor_mse,
+    module_sha256,
+)
 
 
 class CoWFastLinear(nn.Module):
     """Frozen base Linear + surprise-gated low-rank (linear/nonlinear) fast-weight delta."""
 
     def __init__(
-        self,
-        in_features: int,
-        out_features: int,
-        rank: int = 4,
-        tau_gate: float = 0.15,
-        scale: float = 1.0,
-        nonlinear: bool = True,
+        self, in_features: int, out_features: int, rank: int = 4,
+        tau_gate: float = 0.15, scale: float = 1.0, nonlinear: bool = True,
     ) -> None:
         super().__init__()
         self.base = nn.Linear(in_features, out_features)
@@ -33,14 +33,14 @@ class CoWFastLinear(nn.Module):
         self.fast_a = nn.Parameter(torch.randn(in_features, rank) * 0.7)
         self.fast_b = nn.Parameter(torch.zeros(rank, out_features))
         self.fast_bias = nn.Parameter(torch.zeros(out_features))
+        self._anchor = AnchorBuffer(max_size=16)
+
+    def record_anchor(self, x: torch.Tensor, target: torch.Tensor, max_size: int = 16) -> None:
+        """Store clean transitions in the FIFO anchor buffer to prevent impulse forgetting."""
+        self._anchor.record(x, target, max_size=max_size)
 
     def base_sha256(self) -> str:
-        """Deterministic SHA-256 of frozen base weights/bias (for tests/checkpoints)."""
-        h = hashlib.sha256()
-        for t in (self.base.weight, self.base.bias):
-            if t is not None:
-                h.update(bytes(t.detach().cpu().contiguous().reshape(-1).view(torch.uint8).tolist()))
-        return h.hexdigest()
+        return module_sha256(self.base.weight, self.base.bias)
 
     def calibrate_gate(self, errors: torch.Tensor, k_std: float = 2.0) -> float:
         """Set Zero-Churn hysteresis thresholds (tau_enter, tau_exit) from baseline errors."""
@@ -52,17 +52,13 @@ class CoWFastLinear(nn.Module):
         return tau
 
     def snapshot_point_a(self) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor]:
-        return (
-            self.fast_a.detach().clone(),
-            self.fast_b.detach().clone(),
-            self.fast_bias.detach().clone(),
-        )
+        a, b, c = self.fast_a, self.fast_b, self.fast_bias
+        return a.detach().clone(), b.detach().clone(), c.detach().clone()
 
     def rollback_point_a(self, snap: tuple[torch.Tensor, torch.Tensor, torch.Tensor]) -> None:
         with torch.no_grad():
-            self.fast_a.copy_(snap[0])
-            self.fast_b.copy_(snap[1])
-            self.fast_bias.copy_(snap[2])
+            for p, s in zip((self.fast_a, self.fast_b, self.fast_bias), snap, strict=True):
+                p.copy_(s)
 
     def gate(self, surprise: torch.Tensor | float | None) -> torch.Tensor:
         if surprise is None:
@@ -78,22 +74,21 @@ class CoWFastLinear(nn.Module):
             self._active = True
         return torch.tensor(1.0 if self._active else 0.0, device=s.device, dtype=s.dtype)
 
-    def forward(
-        self, x: torch.Tensor, surprise: torch.Tensor | float | None = None
-    ) -> torch.Tensor:
+    def _fast_delta(self, x: torch.Tensor) -> torch.Tensor:
         pre = x @ self.fast_a
         u = pre + self._h_bias
         bump = F.silu(u + 1.0) - 2.0 * F.silu(u) + F.silu(u - 1.0)
         h_fast = (0.4 * pre + 1.4 * bump) if self.nonlinear else pre
-        delta = self.scale * (h_fast @ self.fast_b + self.fast_bias)
-        return self.base(x) + self.gate(surprise) * delta
+        return self.scale * (h_fast @ self.fast_b + self.fast_bias)
+
+    def forward(
+        self, x: torch.Tensor, surprise: torch.Tensor | float | None = None
+    ) -> torch.Tensor:
+        return self.base(x) + self.gate(surprise) * self._fast_delta(x)
 
     def adapt_step(
-        self,
-        x: torch.Tensor,
-        target: torch.Tensor,
-        surprise: torch.Tensor | float,
-        lr: float = 0.05,
+        self, x: torch.Tensor, target: torch.Tensor,
+        surprise: torch.Tensor | float, lr: float = 0.05,
     ) -> float:
         """Unchecked fast-weight gradient step on (fast_a, fast_b, fast_bias)."""
         if float(self.gate(surprise).max().item()) == 0.0:
@@ -106,23 +101,28 @@ class CoWFastLinear(nn.Module):
                 p.sub_(lr * g)
         return float(loss.item())
 
+    def _active_eval(self, x: torch.Tensor) -> torch.Tensor:
+        return self.base(x) + self._fast_delta(x)
+
     def guarded_adapt_step(
-        self,
-        x: torch.Tensor,
-        target: torch.Tensor,
-        surprise: torch.Tensor | float,
-        lr: float = 0.05,
+        self, x: torch.Tensor, target: torch.Tensor, surprise: torch.Tensor | float,
+        lr: float = 0.05, anchor_x: torch.Tensor | None = None,
+        anchor_target: torch.Tensor | None = None, max_anchor_drift: float = 1.15,
     ) -> tuple[float, bool]:
-        """Point-A/B trust-region step: roll back if loss_B >= loss_A or non-finite."""
+        """Point-A/B trust-region step with anchor replay drift rollback guard."""
         if float(self.gate(surprise).max().item()) == 0.0:
             return 0.0, False
+        anc = self._anchor.gather(anchor_x, anchor_target, x.device, x.dtype)
         with torch.no_grad():
             loss_a = F.mse_loss(self.forward(x, surprise=surprise), target)
+            anc_a = anchor_mse(self._active_eval, anc)
         snap = self.snapshot_point_a()
         self.adapt_step(x, target, surprise=surprise, lr=lr)
         with torch.no_grad():
             loss_b = F.mse_loss(self.forward(x, surprise=surprise), target)
-        if not torch.isfinite(loss_b) or float(loss_b.item()) >= float(loss_a.item()):
+            anc_b = anchor_mse(self._active_eval, anc)
+        bad = not torch.isfinite(loss_b) or float(loss_b.item()) >= float(loss_a.item())
+        if bad or anchor_drift_exceeded(anc_a, anc_b, max_anchor_drift):
             self.rollback_point_a(snap)
             return float(loss_a.item()), True
         return float(loss_b.item()), False

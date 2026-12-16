@@ -64,10 +64,18 @@ class SADL(nn.Module):
         eps: float = 1e-6,
         sketch_dim: int | None = 64,
         num_sketches: int = 4,
+        queue_size: int = 0,
     ) -> None:
         super().__init__()
         self.snr, self.ridge, self.alpha, self.eps = snr, ridge, alpha, eps
         self.sketch_dim, self.num_sketches = sketch_dim, max(1, num_sketches)
+        self.queue_size = max(0, queue_size)
+        self._q_h: torch.Tensor | None = None
+        self._q_z: torch.Tensor | None = None
+
+    @property
+    def queue_len(self) -> int:
+        return 0 if self._q_h is None else int(self._q_h.size(0))
 
     def _gap_sq(self, hs: torch.Tensor, zs: torch.Tensor, ratio: torch.Tensor) -> torch.Tensor:
         supply = torch.minimum(
@@ -79,23 +87,46 @@ class SADL(nn.Module):
             demand = ratio.clamp(0.0, 1.0).pow(1.0 - self.alpha) * c_z.pow(self.alpha)
         return torch.relu(torch.log(demand + self.eps) - torch.log(supply + self.eps)).square()
 
+    def _enqueue(self, hf: torch.Tensor, zf: torch.Tensor) -> None:
+        if self.queue_size <= 0:
+            return
+        with torch.no_grad():
+            hd, zd = hf.detach(), zf.detach()
+            if self._q_h is not None and self._q_z is not None and self._q_h.size(1) == hd.size(1):
+                hd = torch.cat([self._q_h.to(hd.device), hd], dim=0)
+                zd = torch.cat([self._q_z.to(zd.device), zd], dim=0)
+            self._q_h, self._q_z = hd[-self.queue_size :], zd[-self.queue_size :]
+
     def forward(
         self, h: torch.Tensor, z: torch.Tensor, d_z: torch.Tensor, d_zero: torch.Tensor
     ) -> torch.Tensor:
         with fp32_context(h.device):
             hf = h.reshape(-1, h.size(-1)).float()
             zf = z.detach().reshape(-1, z.size(-1)).float()
+            hf_full, zf_full = hf, zf
+            if (
+                self.queue_size > 0
+                and self._q_h is not None
+                and self._q_z is not None
+                and self._q_h.size(1) == hf.size(1)
+                and self._q_z.size(1) == zf.size(1)
+            ):
+                hf_full = torch.cat([hf, self._q_h.to(hf.device)], dim=0)
+                zf_full = torch.cat([zf, self._q_z.to(zf.device)], dim=0)
             with torch.no_grad():
                 ratio = 1.0 - d_z.detach().float() / d_zero.detach().float().clamp_min(self.eps)
             eff_k = (
-                min(self.sketch_dim, max(4, hf.size(0) // 2))
+                min(self.sketch_dim, max(4, hf_full.size(0) // 2))
                 if self.sketch_dim is not None
                 else None
             )
-            if eff_k is not None and hf.size(1) > eff_k:
+            if eff_k is not None and hf_full.size(1) > eff_k:
                 losses = [
-                    self._gap_sq(_sketch(hf, eff_k), _sketch(zf, eff_k), ratio)
+                    self._gap_sq(_sketch(hf_full, eff_k), _sketch(zf_full, eff_k), ratio)
                     for _ in range(self.num_sketches)
                 ]
-                return torch.stack(losses).mean()
-            return self._gap_sq(hf, _sketch(zf, eff_k), ratio)
+                out = torch.stack(losses).mean()
+            else:
+                out = self._gap_sq(hf_full, _sketch(zf_full, eff_k), ratio)
+            self._enqueue(hf, zf)
+            return out

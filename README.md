@@ -15,7 +15,7 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible trajectories.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical validity boundary, leading to wall collisions, boundary violations, or 3D tipping.
 
-Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`55` `.py` files, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
+Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`58` `.py` files, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
 
 ---
 
@@ -118,6 +118,13 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **Per-sample vector `gate()` & nonlinear `CoWFastLinear` (`cow_fast_weights.py`):** Added independent per-episode `[B, 1]` gating for vector surprises (zero cross-episode leakage) and nonlinear fast-weight residual adaptation (`nonlinear=True`) with immutable `base_sha256` and `Point-A/B` rollback.
 - **100% fair multi-step rollout baselines (`ablation_toy_world.py`, `ablation_visual.py`, `ablation_3d_push.py`):** Trained all baseline MLPs on the exact same multi-step rollout MSE objective as Hybrid.
 
+### What Changed in `v0.3.2` (Coriolis Non-Separable Hamiltonian, $O(A)$ 14-DoF Reversibility + ACI, CoW Anchor Replay, SADL Queue & Multi-Step Flow Branches)
+- **Non-separable Coriolis Hamiltonian (`symplectic.py`):** Differentiates full $H(q, p, a) = \frac{1}{2} p^T M^{-1}(q) p + V(q, a)$ wrt `q` (capturing exact $-\frac{1}{2} p^T \nabla_q M^{-1}(q) p$ inertial/Coriolis forces) with a 2-iteration symmetric midpoint step.
+- **$O(A)$ continuous `reversibility_margin` & Adaptive Conformal Inference (`viability_ops.py`, `viability_sdf.py`):** Added random shooting + Polyak-step gradient refinement for high-DoF (`14-DoF`) action spaces (no $3^A$ grid explosion) plus Gibbs–Candès `update_conformal_tau` for shift-adaptive coverage.
+- **Anchor Replay Buffer in `CoWFastLinear` (`cow_anchor.py`, `cow_fast_weights.py`):** Added FIFO clean-transition anchor buffer so `Point-A/B` rollback rejects single-step `IMPULSE_NOISE` spikes that would degrade prior manifold dynamics.
+- **FIFO Ring-Buffer Queue in `SADL` (`sadl.py`):** Added optional detached `queue_size` history buffer to expand effective batch covariance rank at small `B = 16` on `D = 4096` while preserving strict `L2` gradient isolation.
+- **Multi-step stochastic `rollout_branches` (`flow_matching.py`):** Generates `[B, M, T, D]` cascading stochastic trajectory trees over horizon `T`.
+
 > **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
@@ -127,10 +134,10 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (36 tests: anti-collapse + 4096D multi-sketch SADL, Port-Hamiltonian + J(q)^T F(a) + M_inv(q), Flow CVaR shield, Reversibility SDF, per-sample nonlinear CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
+# 1. Run full test suite (41 tests: anti-collapse + 4096D queued multi-sketch SADL, Coriolis Port-Hamiltonian + J(q)^T F(a) + M_inv(q), multi-step Flow CVaR shield, 14-DoF Reversibility + ACI SDF, anchor-guarded nonlinear CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
-# 2. Static checks (ruff + mypy across all 55 .py files)
+# 2. Static checks (ruff + mypy across all 58 .py files)
 uv run ruff check .
 uv run mypy src recipes tests
 
@@ -168,7 +175,7 @@ Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`
 - `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
 - `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `36` deterministic tests
+- `recipes/` & `tests/` — 1:1 ablation runners and `41` deterministic tests
 
 ---
 

@@ -123,3 +123,23 @@ def test_anisotropic_mass_varies_with_q_and_learns_variable_inertia() -> None:
         with torch.no_grad():
             losses[aniso] = float(F.mse_loss(m.rollout(traj[:, 0], acts), traj[:, 1:]).item())
     assert losses[True] < losses[False] * 0.5
+
+
+def test_non_separable_coriolis_grad_h_q_depends_on_p() -> None:
+    torch.manual_seed(41)
+    q, a = torch.randn(4, 3), torch.randn(4, 2)
+    p0, p1 = torch.zeros(4, 3), torch.full((4, 3), 2.5)
+    symp_aniso = SymplecticPredictor(6, 2, anisotropic_mass=True)
+    diff = symp_aniso._grad_h_q(q, p1, a) - symp_aniso._grad_h_q(q, p0, a)
+    assert float(diff.norm().item()) > 1e-4
+    assert torch.isfinite(symp_aniso._grad_h_q(q, p1, a)).all()
+    symp_iso = SymplecticPredictor(6, 2, anisotropic_mass=False)
+    assert torch.allclose(symp_iso._grad_h_q(q, p1, a), symp_iso._grad_h_q(q, p0, a))
+
+
+def test_flow_rollout_branches_shape_and_diversity() -> None:
+    torch.manual_seed(43)
+    flow = ConditionalFlowField(latent_dim=6, act_dim=2, hidden_dim=16)
+    branches = flow.rollout_branches(torch.zeros(3, 6), torch.randn(3, 5, 2), num_branches=4)
+    assert branches.shape == (3, 4, 5, 6) and torch.isfinite(branches).all()
+    assert float(branches.std(dim=1).mean().item()) > 1e-3

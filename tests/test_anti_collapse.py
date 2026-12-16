@@ -75,3 +75,26 @@ def test_multi_sketch_sadl_b16_d4096_ensemble() -> None:
     assert torch.isfinite(l_iso) and torch.isfinite(l_col)
     assert check_grad_isolation(l_col, z)
     assert float(l_col.item()) > float(l_iso.item()) * 5.0
+
+
+def test_sadl_fifo_queue_populates_and_isolates_gradients() -> None:
+    torch.manual_seed(29)
+    sadl_iso = SADL(snr=9.0, ridge=1e-3, alpha=0.5, sketch_dim=64, num_sketches=4, queue_size=128)
+    sadl_col = SADL(snr=9.0, ridge=1e-3, alpha=0.5, sketch_dim=64, num_sketches=4, queue_size=128)
+    sigreg = SIGReg(knots=17, num_proj=64)
+    for _ in range(5):
+        z_p = torch.randn(16, 32)
+        dz_p, d0_p = sigreg(z_p), sigreg(torch.zeros_like(z_p))
+        _ = sadl_iso(torch.randn(16, 4096), z_p, dz_p, d0_p)
+        h_c = torch.randn(16, 1) @ torch.ones(1, 4096) + 1e-4 * torch.randn(16, 4096)
+        _ = sadl_col(h_c, z_p, dz_p, d0_p)
+    assert sadl_iso.queue_len == 80 and sadl_col.queue_len == 80
+    assert min(sadl_iso.sketch_dim or 0, max(4, (16 + sadl_iso.queue_len) // 2)) >= 32
+    h_cur = torch.randn(16, 4096, requires_grad=True)
+    h_col = (torch.randn(16, 1) @ torch.ones(1, 4096) + 1e-4 * torch.randn(16, 4096))
+    z_cur = torch.randn(16, 32, requires_grad=True)
+    d_zero, d_z = sigreg(torch.zeros_like(z_cur)), sigreg(z_cur)
+    l_iso = sadl_iso(h_cur, z_cur, d_z, d_zero)
+    l_col = sadl_col(h_col.requires_grad_(True), z_cur, d_z, d_zero)
+    assert check_grad_isolation(l_iso, z_cur) and check_grad_isolation(l_col, z_cur)
+    assert float(l_col.item()) > float(l_iso.item()) * 5.0

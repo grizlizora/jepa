@@ -14,16 +14,9 @@ class SymplecticPredictor(nn.Module):
     """Port-Hamiltonian Leapfrog integrator with adaptive step depth K(tau) in [1, k_max]."""
 
     def __init__(
-        self,
-        latent_dim: int,
-        act_dim: int,
-        dt: float = 0.1,
-        k_max: int = 4,
-        hidden_dim: int = 48,
-        nonlinear_act: bool = False,
-        dissipative: bool = True,
-        jump_gate: bool = False,
-        anisotropic_mass: bool = True,
+        self, latent_dim: int, act_dim: int, dt: float = 0.1, k_max: int = 4,
+        hidden_dim: int = 48, nonlinear_act: bool = False, dissipative: bool = True,
+        jump_gate: bool = False, anisotropic_mass: bool = True,
     ) -> None:
         super().__init__()
         if latent_dim % 2 != 0:
@@ -37,12 +30,15 @@ class SymplecticPredictor(nn.Module):
         self.dissipation = DissipationNet(self.q_dim) if dissipative else None
         self.jump = JumpGateNet(self.q_dim, act_dim) if jump_gate else None
 
-    def _grad_v(self, q: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+    def _grad_h_q(self, q: torch.Tensor, p: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+        """Differentiate H(q, p, a) = 0.5 * sum(M_inv(q) * p^2) + V(q, a) wrt q (Coriolis term)."""
         need_graph = torch.is_grad_enabled()
         with torch.enable_grad():
             q_req = q if q.requires_grad else q.detach().requires_grad_(True)
-            v = self.potential(q_req, a).sum()
-            grad = torch.autograd.grad(v, q_req, create_graph=need_graph)[0]
+            h_val = self.potential(q_req, a).sum()
+            if self.anisotropic_mass and self.mass is not None:
+                h_val = h_val + 0.5 * (self.mass(q_req) * p.square()).sum()
+            grad = torch.autograd.grad(h_val, q_req, create_graph=need_graph)[0]
         return grad if need_graph else grad.detach()
 
     def inv_mass(self, q: torch.Tensor) -> torch.Tensor:
@@ -64,27 +60,49 @@ class SymplecticPredictor(nn.Module):
         level = float(surprise.detach().mean().clamp(0.0, 1.0).item())
         return max(1, min(self.k_max, 1 + int(round(level * (self.k_max - 1)))))
 
+    def _coriolis_half(
+        self, q: torch.Tensor, p: torch.Tensor, a: torch.Tensor, sub_dt: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """2-iteration midpoint p_half and reused M_inv(q) on shared q graph."""
+        need_graph = torch.is_grad_enabled()
+        with torch.enable_grad():
+            q_req = q if q.requires_grad else q.detach().requires_grad_(True)
+            v_sum = self.potential(q_req, a).sum()
+            m_q = self.mass(q_req) if (self.anisotropic_mass and self.mass is not None) else None
+            if m_q is None:
+                g0 = torch.autograd.grad(v_sum, q_req, create_graph=need_graph)[0]
+                p_half, m_out = p - 0.5 * sub_dt * g0, torch.ones_like(q)
+            else:
+                p2 = p.detach().square()
+                g0 = torch.autograd.grad(
+                    v_sum + 0.5 * (m_q * p2).sum(), q_req,
+                    create_graph=need_graph, retain_graph=True,
+                )[0]
+                p_half = p - 0.5 * sub_dt * g0
+                dp2 = (0.5 * (p + p_half)).detach().square() - p2
+                dg = torch.autograd.grad(
+                    0.5 * (m_q * dp2).sum(), q_req, create_graph=need_graph, retain_graph=need_graph
+                )[0]
+                p_half = p - 0.5 * sub_dt * (g0 + dg)
+                m_out = m_q if need_graph else m_q.detach()
+        return (p_half if need_graph else p_half.detach()), m_out
+
     def step(
-        self,
-        z: torch.Tensor,
-        a: torch.Tensor,
-        surprise: torch.Tensor | None = None,
-        apply_dissipation: bool = True,
+        self, z: torch.Tensor, a: torch.Tensor,
+        surprise: torch.Tensor | None = None, apply_dissipation: bool = True,
     ) -> torch.Tensor:
         """Single macro-step decomposed into K(tau) Port-Hamiltonian Strang sub-steps."""
         q, p = z[..., : self.q_dim], z[..., self.q_dim :]
         k = self.adaptive_steps(surprise)
         sub_dt = self.dt / k
         for _ in range(k):
-            p_half = p - 0.5 * sub_dt * self._grad_v(q, a)
+            p_half, m_q = self._coriolis_half(q, p, a, sub_dt)
             if self.dissipative and apply_dissipation:
                 p_half = p_half * torch.exp(-self.dissipation_rate(q, p_half) * sub_dt)
-            q = q + sub_dt * self.inv_mass(q) * p_half
-            p = p_half - 0.5 * sub_dt * self._grad_v(q, a)
+            q = q + sub_dt * m_q * p_half
+            p = p_half - 0.5 * sub_dt * self._grad_h_q(q, p_half, a)
         out = torch.cat([q, p], dim=-1)
-        if self.jump is not None and apply_dissipation:
-            out = out + self.jump(q, p, a)
-        return out
+        return out + self.jump(q, p, a) if (self.jump and apply_dissipation) else out
 
     def cycle_residual(
         self, z: torch.Tensor, a: torch.Tensor, surprise: torch.Tensor | None = None
