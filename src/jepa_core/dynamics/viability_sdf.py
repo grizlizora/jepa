@@ -45,15 +45,17 @@ def _subsample_states(s: torch.Tensor, subsample: int) -> torch.Tensor:
 
 
 def directional_eikonal_loss(
-    sdf: ViabilitySDF, s: torch.Tensor, subsample: int = 32, eps: float = 1e-2
+    sdf: ViabilitySDF, s: torch.Tensor, subsample: int = 32, eps: float = 1e-2, num_dirs: int = 4
 ) -> torch.Tensor:
-    """First-order finite-difference Eikonal probe (w(s+eps*u)-w(s))/eps, zero 2nd-order graph."""
-    flat = _subsample_states(s, subsample)
-    u = torch.randn_like(flat)
+    """First-order FD Eikonal probe on unbounded raw_sdf logits with unbiased norm target 1.0."""
+    flat = _subsample_states(s.detach(), subsample)
+    u = torch.randn(flat.size(0), num_dirs, flat.size(1), device=flat.device, dtype=flat.dtype)
     u = u / u.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-    dir_deriv = (sdf(flat + eps * u) - sdf(flat)) / eps
-    expected_sq = 1.0 / flat.size(-1)
-    return (dir_deriv.square() - expected_sq).square().mean()
+    r0 = sdf.raw_sdf(flat).unsqueeze(1)
+    r1 = sdf.raw_sdf(flat.unsqueeze(1) + eps * u)
+    dir_deriv = (r1 - r0) / eps
+    g_norm = (flat.size(-1) * dir_deriv.square().mean(dim=-1)).clamp_min(1e-8).sqrt()
+    return (g_norm - 1.0).square().mean()
 
 
 def eikonal_loss(
@@ -67,9 +69,9 @@ def eikonal_loss(
     if mode == "directional":
         return directional_eikonal_loss(sdf, s, subsample=subsample, eps=eps)
     if mode == "autograd":
-        flat = _subsample_states(s, subsample)
+        flat = _subsample_states(s.detach(), subsample)
         with torch.enable_grad():
-            s_req = flat.detach().requires_grad_(True)
+            s_req = flat.requires_grad_(True)
             r = sdf.raw_sdf(s_req).sum()
             grad = torch.autograd.grad(r, s_req, create_graph=True)[0]
         return (grad.norm(dim=-1) - 1.0).square().mean()
@@ -82,23 +84,29 @@ def self_supervised_sdf_loss(
     residuals: torch.Tensor,
     sigma: float = 0.6,
     eikonal_mode: str = "directional",
+    lambda_eikonal: float = 0.1,
+    mad_k: float = 2.0,
 ) -> torch.Tensor:
-    """Train ViabilitySDF without simulator labels using residuals + std-scaled negatives."""
+    """Train ViabilitySDF without simulator labels via MAD outliers + std-scaled negatives."""
     flat_z = z_in.detach().reshape(-1, z_in.size(-1))
     flat_r = residuals.detach().reshape(-1)
-    thresh = torch.quantile(flat_r, 0.85)
+    med = flat_r.median()
+    mad = (flat_r - med).abs().median().clamp_min(1e-6)
+    thresh = med + mad_k * 1.4826 * mad
     scale = flat_z.std(dim=0, unbiased=False).clamp_min(1e-3)
     z_neg = flat_z + sigma * scale * torch.randn_like(flat_z)
     sdf_in = torch.cat([flat_z, z_neg], dim=0)
-    sdf_lbl = torch.cat([(flat_r >= thresh).float(), torch.ones_like(flat_r)], dim=0)
-    bce = F.binary_cross_entropy_with_logits(sdf(sdf_in), sdf_lbl)
-    return bce + eikonal_loss(sdf, sdf_in, mode=eikonal_mode)
+    sdf_lbl = torch.cat([(flat_r > thresh).float(), torch.ones_like(flat_r)], dim=0)
+    bce = F.binary_cross_entropy_with_logits(sdf.raw_sdf(sdf_in), sdf_lbl)
+    return bce + lambda_eikonal * eikonal_loss(sdf, sdf_in, mode=eikonal_mode)
 
 
 @torch.no_grad()
 def calibrate_conformal_tau(
     sdf: ViabilitySDF, z_val: torch.Tensor, alpha: float = 0.05
 ) -> float:
-    """Calibrate conformal viability threshold tau_max on val latents (L4)."""
+    """Finite-sample split-conformal viability threshold tau_max on val latents (L4)."""
     w = sdf(z_val.reshape(-1, z_val.size(-1)).float())
-    return float(torch.quantile(w, 1.0 - alpha).item())
+    n = w.numel()
+    q = min(1.0, max(0.0, math.ceil((n + 1) * (1.0 - alpha)) / max(1, n)))
+    return float(torch.quantile(w, q).item())

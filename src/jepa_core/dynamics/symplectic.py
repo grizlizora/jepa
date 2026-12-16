@@ -58,11 +58,12 @@ class SymplecticPredictor(nn.Module):
         )
 
     def _grad_v(self, q: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
+        need_graph = torch.is_grad_enabled()
         with torch.enable_grad():
             q_req = q if q.requires_grad else q.detach().requires_grad_(True)
             v = self.potential(q_req, a).sum()
-            grad = torch.autograd.grad(v, q_req, create_graph=torch.is_grad_enabled())[0]
-        return grad
+            grad = torch.autograd.grad(v, q_req, create_graph=need_graph)[0]
+        return grad if need_graph else grad.detach()
 
     def adaptive_steps(self, surprise: torch.Tensor | None) -> int:
         """Choose Leapfrog sub-steps K(tau) in [1, k_max] from scalar surprise."""

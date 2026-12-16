@@ -24,7 +24,7 @@ def test_so3_non_commutativity_unit_quat_and_render() -> None:
 
 
 def test_3d_so3_push_hybrid_beats_baseline() -> None:
-    res = run_3d_push_ablation(steps=90, batch_size=64, prefer_device="cpu")
+    res = run_3d_push_ablation(steps=110, batch_size=64, prefer_device="cpu")
     base, hyb = res["baseline"], res["hybrid"]
     assert hyb["elapsed_sec"] < 15.0
     assert hyb["rot_drift"] < base["rot_drift"]

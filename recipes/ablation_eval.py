@@ -66,22 +66,26 @@ def eval_ice_adaptation(
     cow: CoWFastLinear | None = None,
     is_symp: bool = False,
 ) -> float:
-    """Evaluate 1-step prediction error under floor->ice friction shift (0.8 -> 0.05)."""
-    gen = torch.Generator(device="cpu").manual_seed(9001)
-    ice_t, ice_a, _ = world.rollout(32, horizon=5, friction=0.05, gen=gen, device=dev)
-    _, z_ice = enc(ice_t)
-    z0, a0, z1 = z_ice[:, 0], ice_a[:, 0], z_ice[:, 1]
+    """Adapt on ice shift split (seed=9001) and evaluate on held-out split (seed=9002)."""
+    gen_ad = torch.Generator(device="cpu").manual_seed(9001)
+    ad_t, ad_a, _ = world.rollout(16, horizon=5, friction=0.05, gen=gen_ad, device=dev)
+    gen_va = torch.Generator(device="cpu").manual_seed(9002)
+    va_t, va_a, _ = world.rollout(32, horizon=5, friction=0.05, gen=gen_va, device=dev)
+    z0_v, a0_v, z1_v = enc(va_t)[1][:, 0], va_a[:, 0], enc(va_t)[1][:, 1]
     if cow is None:
-        pred = base_pred(torch.cat([z0, a0], dim=-1))
-        return float(F.mse_loss(pred, z1).item())
+        pred = base_pred(torch.cat([z0_v, a0_v], dim=-1))
+        return float(F.mse_loss(pred, z1_v).item())
     assert is_symp and isinstance(base_pred, SymplecticPredictor)
-    base_next = base_pred.step(z0, a0)
-    res_target = z1 - base_next
-    x_ice = torch.cat([z0, a0], dim=-1)
+    z0_a, a0_a, z1_a = enc(ad_t)[1][:, 0], ad_a[:, 0], enc(ad_t)[1][:, 1]
+    base_a = base_pred.step(z0_a, a0_a)
+    x_ad = torch.cat([z0_a, a0_a], dim=-1)
+    surp_a = float((z1_a - base_a).norm(dim=-1).mean().item())
     for _ in range(25):
-        cow.guarded_adapt_step(x_ice, res_target, surprise=0.5, lr=0.2)
-    pred = base_next + cow(x_ice, surprise=0.5)
-    return float(F.mse_loss(pred, z1).item())
+        cow.guarded_adapt_step(x_ad, z1_a - base_a, surprise=surp_a, lr=0.2)
+    base_v = base_pred.step(z0_v, a0_v)
+    surp_v = float((z1_v - base_v).norm(dim=-1).mean().item())
+    pred = base_v + cow(torch.cat([z0_v, a0_v], dim=-1), surprise=surp_v)
+    return float(F.mse_loss(pred, z1_v).item())
 
 
 @torch.no_grad()

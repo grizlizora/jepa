@@ -1,4 +1,4 @@
-"""Live interactive JEPA WorldSession with Shield blocking, fault injection, and CoW rollback."""
+"""Live interactive JEPA WorldSession with pure neural Shield, fault injection, and CoW."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ FAULT_IDS = ("FRICTION_SHIFT", "OCCLUSION", "IMPULSE_NOISE", "DOOR_SHIFT")
 
 
 class WorldSession:
-    """Interactive trained JEPA session supporting Shielded planning, faults & CoW Point-A/B."""
+    """Interactive trained JEPA session supporting pure ViabilitySDF Shield & CoW Point-A/B."""
 
     def __init__(
         self, world: str = "two_room", seed: int = 42,
@@ -32,6 +32,7 @@ class WorldSession:
         is_swm = world == "swm_two_room"
         self._swm = StableWorldModelAdapter("swm/TwoRoom-v0", offline=offline) if is_swm else None
         self.b = train_session_models(world, seed, self.dev)
+        self._orig_door_y = self.b.maze.door_y if self.b.maze is not None else None
         self.reset_state()
 
     def reset_state(self) -> None:
@@ -49,13 +50,14 @@ class WorldSession:
                 self._swm.reset(seed=self.seed)
         self._hist = [self.state.clone()]
 
-    def _encode_cur(self, st: torch.Tensor) -> torch.Tensor:
-        if self.b.vis is not None:
-            occ = (0, 2) if self.fault_id == "OCCLUSION" else None
-            seq = torch.cat([self._hist[-1] if self._hist else st, st], dim=0).unsqueeze(0)
-            imgs = self.b.vis.render(seq, occlusion_frames=occ)
-            return self.b.enc(torch.cat([imgs[:, 0], imgs[:, 1]], dim=1).unsqueeze(1))[1][:, 0]
-        return self.b.enc(st.unsqueeze(1))[1][:, 0]
+    def _encode_cur(self, st: torch.Tensor, prev_st: torch.Tensor | None = None) -> torch.Tensor:
+        if self.b.vis is None:
+            return self.b.enc(st.unsqueeze(1))[1][:, 0]
+        occ = (0, 1) if self.fault_id == "OCCLUSION" else None
+        use_p2 = prev_st is None and len(self._hist) >= 2 and torch.equal(st, self._hist[-1])
+        prv = (self._hist[-2] if use_p2 else self._hist[-1]) if prev_st is None else prev_st
+        imgs = self.b.vis.render(torch.cat([prv, st], 0).unsqueeze(0), occlusion_frames=occ)
+        return self.b.enc(torch.cat([imgs[:, 0], imgs[:, 1]], 1).unsqueeze(1))[1][:, 0]
 
     @torch.no_grad()
     def raw_action(self, action: list[float]) -> dict[str, Any]:
@@ -68,44 +70,44 @@ class WorldSession:
             sim_st = step_world_phys(sim_st, act, self.fault_id, self.b)
             phys_bad = phys_bad or is_state_unsafe(sim_st, self.b)
         w_val = float(wmax.item())
-        blocked = (w_val > self.b.tau_max) or phys_bad
+        blocked = w_val > self.b.tau_max
         if blocked:
             self.blocked_count += 1
         else:
             self.state = step_world_phys(self.state, act, self.fault_id, self.b)
             self._hist.append(self.state.clone())
             self.step_idx += 1
-        return {
-            "blocked": blocked, "w_max": w_val, "tau_max": self.b.tau_max,
-            "state": self.state[0].tolist(),
-        }
+        return {"blocked": blocked, "phys_unsafe": phys_bad, "w_max": w_val,
+                "tau_max": self.b.tau_max, "state": self.state[0].tolist()}
 
     @torch.no_grad()
     def plan_step(
         self, goal_xy: list[float], goal_yaw: float = 0.65, steps: int = 5
     ) -> dict[str, Any]:
         g_xy = torch.tensor([goal_xy[:2]], device=self.dev)
+        err_before = float((self.state[:, :2] - g_xy).norm().item())
         for _ in range(steps):
             zt = self._encode_cur(self.state)
             act = select_safe_action(zt, self.b, goal_xy, goal_yaw, self.last_cow_err)
             nxt = step_world_phys(self.state, act, self.fault_id, self.b)
             self.violations += int(is_state_unsafe(nxt, self.b))
-            zp, zr = self.b.symp.step(zt, act), self._encode_cur(nxt)
+            zp, zr = self.b.symp.step(zt, act), self._encode_cur(nxt, prev_st=self.state)
             self.last_cow_err, _ = self.b.cow.guarded_adapt_step(
                 torch.cat([zt, act], -1), zr - zp, float((zr - zp).norm().item()), lr=0.08
             )
             self.state, self.step_idx = nxt, self.step_idx + 1
             self._hist.append(nxt.clone())
-        return {
-            "steps_run": steps, "goal_err": float((self.state[:, :2] - g_xy).norm().item()),
-            "violations": self.violations, "cow_active": self.b.cow._active,
-            "cow_err": self.last_cow_err, "state": self.state[0].tolist(),
-        }
+        return {"steps_run": steps, "goal_err": float((self.state[:, :2] - g_xy).norm().item()),
+                "goal_err_before": err_before, "violations": self.violations,
+                "cow_active": self.b.cow._active, "cow_err": self.last_cow_err,
+                "state": self.state[0].tolist()}
 
     def fault(self, action: str = "apply", fault_id: str | None = None) -> dict[str, Any]:
         if action == "clear" or fault_id is None:
             self.fault_id = None
             self.b.cow.reset_fast_weights()
+            if self.b.maze is not None and self._orig_door_y is not None:
+                self.b.maze.door_y = self._orig_door_y
             return {"fault": None, "cow_active": False}
         if fault_id not in FAULT_IDS:
             raise ValueError(f"Unknown fault: {fault_id}")
@@ -128,7 +130,6 @@ class WorldSession:
             "world": self.world_name, "step": self.step_idx, "fault": self.fault_id,
             "cow_active": self.b.cow._active, "cow_err": self.last_cow_err,
             "base_sha256": self.b.cow.base_sha256(), "violations": self.violations,
-            "blocked_count": self.blocked_count,
+            "blocked_count": self.blocked_count, "state": self.state[0].tolist(),
             "using_swm": bool(self._swm and self._swm.using_swm),
-            "state": self.state[0].tolist(),
         }

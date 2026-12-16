@@ -45,10 +45,9 @@ def eval_3d_push(
     tau_max: float = 0.0,
     dev: torch.device | None = None,
 ) -> dict[str, float]:
-    """Compute 20-step SO(3) geodesic drift, contact-push goal error, and tilt violations."""
+    """Compute 20-step SO(3) geodesic drift, latent-planned push goal err, and tilt violations."""
     d = dev or z_train.device
     probe_q = _fit_probe(z_train, traj_train[..., 3:7])
-    probe_p = _fit_probe(z_train, traj_train[..., 0:2])
     v_traj, v_acts, _ = world.rollout(24, horizon=20, seed=9101, device=d)
     zv = enc(v_traj)[1]
     if isinstance(pred, SymplecticPredictor):
@@ -62,7 +61,7 @@ def eval_3d_push(
     q_pred = quat_normalize(_apply_probe(z_roll, probe_q))
     rot_drift = float(geodesic_angle(q_pred, v_traj[:, 1:, 3:7]).mean().item())
 
-    n_eval = 8
+    n_eval, q_dim = 8, z_train.size(-1) // 2
     s = torch.zeros(n_eval, 13, device=d)
     s[:, 0] = -0.35 + torch.linspace(-0.04, 0.04, n_eval, device=d)
     s[:, 1] = -0.30 + torch.linspace(-0.04, 0.04, n_eval, device=d)
@@ -71,6 +70,7 @@ def eval_3d_push(
     goal_s = torch.zeros(n_eval, 13, device=d)
     goal_s[:, 0], goal_s[:, 1], goal_s[:, 2] = 0.45, 0.35, world.half
     goal_s[:, 3:7] = quat_exp(torch.tensor([[0.0, 0.0, 0.65]], device=d).expand(n_eval, -1))
+    z_goal = enc(goal_s)[1]
     cands = _cand_actions_3d(d, s.dtype)
     hist_s = [s]
     for _ in range(25):
@@ -86,10 +86,9 @@ def eval_3d_push(
             )
             if sdf is not None:
                 w_max = torch.maximum(w_max, sdf(zn))
-        p_xy = _apply_probe(zn, probe_p).view(n_eval, 27, 2)
-        q_xy = quat_normalize(_apply_probe(zn, probe_q)).view(n_eval, 27, 4)
-        rot_err = geodesic_angle(q_xy, goal_s[:, None, 3:7])
-        err = (p_xy - goal_s[:, None, :2]).norm(dim=-1) + 0.6 * rot_err
+        zn_v = zn.view(n_eval, 27, -1)
+        err = (zn_v[..., :q_dim] - z_goal[:, None, :q_dim]).norm(dim=-1)
+        err = err + 0.25 * (zn_v - z_goal[:, None, :]).norm(dim=-1)
         if sdf is not None:
             w_zn = w_max.view(n_eval, 27)
             safe = ViabilitySDF.is_safe(w_zn, tau_max)
