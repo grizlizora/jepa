@@ -38,8 +38,8 @@ def test_intphys2_and_ssv2_passive_occlusion_and_arrow() -> None:
     for i in range(n_tr):
         y0 = float(torch.rand(1, generator=gen).item()) * 1.1 - 0.55
         vx = 0.28 * (1.0 if i % 2 == 0 else -1.0)
-        x = -0.82 if vx > 0 else 0.82
-        c = palette[i % 2]
+        x = -0.82 if vx > 0 else 0.48
+        c = palette[(i // 2) % 2]
         for t in range(t_len):
             pos_tr[i, t, 0], pos_tr[i, t, 1], col_tr[i, t] = x, y0, c
             x = x + vx * dt * 4.5
@@ -55,14 +55,14 @@ def test_intphys2_and_ssv2_passive_occlusion_and_arrow() -> None:
         b, t, c, h, w = x.shape
         _, z_sp = base_enc(x)
         f_app = base_enc.conv(x.reshape(b * t, c, h, w)).amax(dim=(-2, -1)).view(b, t, 32)
-        return z_sp + 0.6 * app_head(f_app)
+        return z_sp + app_head(f_app)
 
     symp, sig = SymplecticPredictor(12, 1, dt=dt, k_max=1, dissipative=True), SIGReg(17, 64)
     a0_tr = torch.zeros(n_tr, t_len - 1, 1)
     opt = torch.optim.Adam(
         list(base_enc.parameters()) + list(app_head.parameters()) + list(symp.parameters()), lr=8e-3
     )
-    for _ in range(95):
+    for _ in range(115):
         opt.zero_grad()
         z = _enc(x_tr)
         z_roll = symp.rollout(z[:, 2], a0_tr[:, 2:])
@@ -232,73 +232,75 @@ def test_vl_jepa_visual_transition_to_unseen_text_retrieval() -> None:
 
 
 def test_clevr_relational_count_and_attribute_binding() -> None:
-    """CLEVR-Relational: end-to-end trained SlotVisualEncoder beats untrained init & pixel-sum."""
+    """CLEVR-Relational: pure slot-only zs readout beats untrained slots, mean & pixel-sum."""
     seed_everything(103)
-    tr = render_clevr_relational(160, seed=21, size=64)
-    te = render_clevr_relational(48, seed=22, size=64)
-    enc_untrained = SlotVisualEncoder(in_channels=3, num_slots=5, hidden_dim=24, latent_dim=16, iters=3)  # noqa: E501
+    tr = render_clevr_relational(300, seed=21, size=48)
+    te = render_clevr_relational(64, seed=22, size=48)
+    enc_untrained = SlotVisualEncoder(in_channels=3, num_slots=6, hidden_dim=24, latent_dim=16, iters=3)  # noqa: E501
     seed_everything(103)
-    enc = SlotVisualEncoder(in_channels=3, num_slots=5, hidden_dim=24, latent_dim=16, iters=3)
-    pred = MaskedTokenPredictor(dim=24, num_heads=4, max_tokens=64)
-    slot_dec = torch.nn.Sequential(torch.nn.Linear(16, 32), torch.nn.SiLU(), torch.nn.Linear(32, 24))  # noqa: E501
-    sig = SIGReg(17, 64)
-    opt = torch.optim.Adam(
-        list(enc.parameters()) + list(pred.parameters()) + list(slot_dec.parameters()), lr=8e-3
+    enc = SlotVisualEncoder(in_channels=3, num_slots=6, hidden_dim=24, latent_dim=16, iters=3)
+    pred = MaskedTokenPredictor(dim=24, num_heads=4, max_tokens=36)
+    z_proj, p_proj = torch.nn.Linear(16, 32), torch.nn.Linear(2, 32)
+    dec_head = torch.nn.Sequential(
+        torch.nn.SiLU(), torch.nn.Linear(32, 32), torch.nn.SiLU(), torch.nn.Linear(32, 4)
     )
-    for _ in range(60):
+    sig = SIGReg(17, 64)
+    c6 = torch.linspace(-1.0, 1.0, 6)
+    gy6, gx6 = torch.meshgrid(c6, c6, indexing="ij")
+    xy6 = torch.stack([gx6, gy6], dim=-1).reshape(1, 1, 36, 2)
+    tgt6 = F.max_pool2d(tr["imgs"], 8).flatten(2).transpose(1, 2)
+    w_fg = 1.0 + 10.0 * (tgt6 - tgt6.median(dim=1, keepdim=True).values).abs().amax(dim=-1, keepdim=True)  # noqa: E501
+    params = (
+        list(enc.parameters()) + list(pred.parameters())
+        + list(z_proj.parameters()) + list(p_proj.parameters()) + list(dec_head.parameters())
+    )
+    opt = torch.optim.Adam(params, lr=1e-2)
+    sched = torch.optim.lr_scheduler.CosineAnnealingLR(opt, T_max=300, eta_min=1e-3)
+    for _ in range(300):
+        idx = torch.randint(0, tr["imgs"].size(0), (60,))
+        xb, tb, wb = tr["imgs"][idx], tgt6[idx], w_fg[idx]
         opt.zero_grad()
-        raw_p = enc.stem(tr["imgs"]).flatten(2).transpose(1, 2)
-        toks = enc.encode_patches(tr["imgs"])
-        _, zs = enc(tr["imgs"])
-        mask = sample_block_mask(toks.size(0), 8, 8, mask_ratio=0.45)
-        l_mask = masked_jepa_loss(pred, toks, mask, sigreg=sig, lambda_sigreg=0.25)
-        # End-to-end Slot Attention training reconstructing pre-LayerNorm foreground stem features
-        s_tok = slot_dec(zs)  # [N, S, 24]
-        attn = F.softmax(torch.einsum("nkd,nsd->nks", raw_p.detach(), s_tok) / (24.0**0.5), dim=-1)
-        rec = torch.einsum("nks,nsd->nkd", attn, s_tok)
-        l_slot = F.mse_loss(rec, raw_p.detach()) + 0.1 * sig(zs.reshape(-1, 16))
+        toks = enc.encode_patches(xb)
+        _, zs = enc(xb)
+        l_mask = masked_jepa_loss(pred, toks, sample_block_mask(xb.size(0), 6, 6, 0.45), sigreg=sig, lambda_sigreg=0.05)  # noqa: E501
+        out = dec_head(z_proj(zs).unsqueeze(2) + p_proj(xy6))
+        rec = torch.einsum("nsp,nspc->npc", F.softmax(out[..., 3], dim=1), torch.sigmoid(out[..., :3]))  # noqa: E501
+        l_slot = 10.0 * (wb * (rec - tb).square()).mean() + 0.02 * sig(zs.reshape(-1, 16))
         (l_mask + l_slot).backward()
         opt.step()
+        sched.step()
 
-    c8 = torch.linspace(-1.0, 1.0, 8)
-    gy8, gx8 = torch.meshgrid(c8, c8, indexing="ij")
-    xy8 = torch.stack([gx8, gy8], dim=-1).reshape(1, 64, 2)
-
-    def _slot_patch_feat(model: SlotVisualEncoder, imgs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:  # noqa: E501
+    def _slot_only_feat(model: SlotVisualEncoder, imgs: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:  # noqa: E501
         with torch.no_grad():
-            raw = model.stem(imgs).flatten(2).transpose(1, 2)  # [N, 64, 24] full trained stem
             _, zs = model(imgs)
-            w_raw = F.softmax(raw * 10.0, dim=1)
-            c_raw = torch.einsum("nkd,nkj->ndj", w_raw, xy8.expand(imgs.size(0), -1, -1))
+            cov = torch.einsum("nsd,nse->nde", zs, zs) / zs.size(1)
+            ci, cj = torch.triu_indices(zs.size(2), zs.size(2))
             iu, ju = torch.triu_indices(zs.size(1), zs.size(1), offset=1)
-            s_pdist = torch.cdist(zs, zs)[:, iu, ju]
-            f_rel = torch.cat([raw.mean(1), raw.amax(1), c_raw.flatten(1), zs.mean(1), zs.std(1), s_pdist], dim=-1)  # noqa: E501
-            # Background-subtracted 8x8 learned patch peaks + slot norms (zero stem[0] hack)
-            bg = raw.median(dim=1, keepdim=True).values
-            fg = (raw - bg).norm(dim=-1).view(imgs.size(0), 1, 8, 8)
-            fg_n = fg / fg.amax(dim=(-2, -1), keepdim=True).clamp_min(1e-6)
-            is_pk = (fg_n >= F.max_pool2d(fg_n, 3, stride=1, padding=1) - 1e-6).float()
-            pk_vals = (fg_n * is_pk).flatten(1).sort(dim=-1, descending=True).values[:, :8]
-            f_cnt = torch.cat([pk_vals, zs.mean(1), zs.std(1), zs.norm(dim=-1), s_pdist, raw.mean(1), raw.amax(1)], dim=-1)  # noqa: E501
-            return f_rel, f_cnt
+            feat = torch.cat(
+                [zs.flatten(1), zs.mean(1), zs.std(1), zs.norm(dim=-1), torch.cdist(zs, zs)[:, iu, ju], cov[:, ci, cj]],  # noqa: E501
+                dim=-1,
+            )
+            return feat, zs
 
-    (f_tr, c_tr), (f_te, c_te) = _slot_patch_feat(enc, tr["imgs"]), _slot_patch_feat(enc, te["imgs"])  # noqa: E501
-    (_, cu_tr), (_, cu_te) = _slot_patch_feat(enc_untrained, tr["imgs"]), _slot_patch_feat(enc_untrained, te["imgs"])  # noqa: E501
-    px_tr, px_te = tr["imgs"].sum(dim=(-2, -1)), te["imgs"].sum(dim=(-2, -1))
-    with torch.no_grad():
-        _, zs_te = enc(te["imgs"])
+    f_tr, _ = _slot_only_feat(enc, tr["imgs"])
+    f_te, zs_te = _slot_only_feat(enc, te["imgs"])
+    fu_tr, _ = _slot_only_feat(enc_untrained, tr["imgs"])
+    fu_te, _ = _slot_only_feat(enc_untrained, te["imgs"])
+    px_tr = tr["imgs"].sum(dim=(-3, -2, -1)).unsqueeze(-1)
+    px_te = te["imgs"].sum(dim=(-3, -2, -1)).unsqueeze(-1)
 
-    left_acc = float(((ridge_fit_predict(f_tr, tr["left_of"], f_te, 2.0) > 0.5).float() == te["left_of"]).float().mean().item())  # noqa: E501
-    above_acc = float(((ridge_fit_predict(f_tr, tr["above"], f_te, 2.0) > 0.5).float() == te["above"]).float().mean().item())  # noqa: E501
-    cnt_mae = float((ridge_fit_predict(c_tr, tr["count"], c_te, 1.0) - te["count"]).abs().mean().item())  # noqa: E501
-    cnt_untr = float((ridge_fit_predict(cu_tr, tr["count"], cu_te, 1.0) - te["count"]).abs().mean().item())  # noqa: E501
+    left_acc = float(((ridge_fit_predict(f_tr, tr["left_of"], f_te, 8.0) > 0.5).float() == te["left_of"]).float().mean().item())  # noqa: E501
+    above_acc = float(((ridge_fit_predict(f_tr, tr["above"], f_te, 8.0) > 0.5).float() == te["above"]).float().mean().item())  # noqa: E501
+    left_untr = float(((ridge_fit_predict(fu_tr, tr["left_of"], fu_te, 8.0) > 0.5).float() == te["left_of"]).float().mean().item())  # noqa: E501
+    cnt_mae = float((ridge_fit_predict(f_tr, tr["count"], f_te, 8.0) - te["count"]).abs().mean().item())  # noqa: E501
+    cnt_untr = float((ridge_fit_predict(fu_tr, tr["count"], fu_te, 8.0) - te["count"]).abs().mean().item())  # noqa: E501
     cnt_px = float((ridge_fit_predict(px_tr, tr["count"], px_te, 1e-1) - te["count"]).abs().mean().item())  # noqa: E501
     cnt_mean = float((te["count"] - tr["count"].mean()).abs().mean().item())
-    warm_mae = float((ridge_fit_predict(c_tr, tr["warm"], c_te, 8.0) - te["warm"]).abs().mean().item())  # noqa: E501
+    warm_mae = float((ridge_fit_predict(f_tr, tr["warm"], f_te, 8.0) - te["warm"]).abs().mean().item())  # noqa: E501
     warm_base = float((te["warm"] - tr["warm"].mean()).abs().mean().item())
-    assert left_acc >= 0.70 and above_acc >= 0.70
+    assert left_acc >= 0.75 and above_acc >= 0.75 and left_acc > left_untr + 0.15
     assert warm_mae < warm_base * 0.80 and cnt_mae < min(cnt_px, cnt_mean) * 0.90
-    assert cnt_mae < cnt_untr and rankme(zs_te.reshape(-1, 16)) >= 3.0
+    assert cnt_mae < cnt_untr * 0.65 and rankme(zs_te.reshape(-1, 16)) >= 3.0
 
 
 def test_av_jepa_coupled_impact_energy_matched_desync_and_occlusion() -> None:

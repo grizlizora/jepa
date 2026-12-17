@@ -58,9 +58,11 @@ class ExAbsHierarchicalPlanner:
                 for _ in range(self.macro_steps):
                     z = self.step_fn(z, acts_seq[:, m])
                     w = self.sdf(mask_momentum(z, q_dim))
-                    pen = pen + 100.0 * torch.relu(w - self.tau_max)
+                    pen = pen + torch.relu(w - self.tau_max)
                 traj_wps[m] = z
-            idx = int((pen + (z[:, :q_dim] - z_goal[i : i + 1, :q_dim]).norm(dim=-1)).argmin())
+            dist_g = (z[:, :q_dim] - z_goal[i : i + 1, :q_dim]).norm(dim=-1)
+            safe_p = pen <= 0.0
+            idx = int((dist_g.masked_fill(~safe_p, float("inf")) if safe_p.any() else pen).argmin())
             for m in range(num_waypoints):
                 waypoints[i, m] = traj_wps[m][idx]
         return waypoints
@@ -88,14 +90,13 @@ class ExAbsHierarchicalPlanner:
         std = (a_lstd.exp().clamp(min=0.35) * ab).unsqueeze(1).expand(b, 2, act_dim).clone()
         best_a = (-0.5 * prev_act).clamp(-ab, ab)
         no_safe_any = False
-        half_c = num_cands // 2
+        half_c, elite_best, ok0 = num_cands // 2, mean.clone(), torch.zeros(b, dtype=torch.bool, device=dev)  # noqa: E501
         for it in range(2):
             eps_n = torch.randn(b, half_c, 2, act_dim, device=dev)
             loc = mean.unsqueeze(1) + std.unsqueeze(1) * eps_n
             unif = (torch.rand(b, num_cands - half_c, 2, act_dim, device=dev) * 2.0 - 1.0) * ab
             cands = torch.cat([loc, unif], dim=1).clamp(-ab, ab)
-            if it == 0:
-                cands[:, 0] = mean
+            cands[:, 0] = mean if it == 0 else torch.where(ok0.view(b, 1, 1), elite_best, mean)
             cur = z_t.unsqueeze(1).expand(b, num_cands, d).reshape(-1, d)
             safe = torch.ones(b * num_cands, dtype=torch.bool, device=dev)
             for ch in range(2):
@@ -109,14 +110,16 @@ class ExAbsHierarchicalPlanner:
             cost = dist.masked_fill(~sf_b, float("inf"))
             if it == 0:
                 ok0 = sf_b.any(dim=-1)
-                idx0 = cost.masked_fill(~ok0.unsqueeze(-1), 0.0).topk(
-                    min(8, num_cands), dim=-1, largest=False
-                ).indices
+                idx0 = cost.masked_fill(~ok0.unsqueeze(-1), 0.0).topk(min(8, num_cands), dim=-1, largest=False).indices  # noqa: E501
                 e_idx = idx0[..., None, None].expand(-1, -1, 2, act_dim)
-                elite = cands.gather(1, e_idx)
+                elite, e_sf = cands.gather(1, e_idx), sf_b.gather(1, idx0).float()[..., None, None]
+                w_sum = e_sf.sum(dim=1).clamp_min(1.0)
+                e_mean = (elite * e_sf).sum(dim=1) / w_sum
+                e_var = ((elite - e_mean.unsqueeze(1)).square() * e_sf).sum(dim=1) / w_sum
+                elite_best = elite[:, 0].clone()
                 m0 = ok0.view(b, 1, 1)
-                mean = torch.where(m0, elite.mean(dim=1), mean)
-                std = torch.where(m0, elite.std(dim=1).clamp_min(0.1), std)
+                mean = torch.where(m0, e_mean, mean)
+                std = torch.where(m0, e_var.clamp_min(0.0).sqrt().clamp_min(0.1 * ab), std)
             elif it == 1:
                 ok = sf_b.any(dim=-1)
                 picked = cands[torch.arange(b, device=dev), cost.argmin(dim=-1), 0]

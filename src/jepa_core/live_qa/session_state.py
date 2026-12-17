@@ -115,3 +115,19 @@ def apply_strict_cow_aci(
     new_tau = update_conformal_tau(b.tau_max, violated=step_viol, alpha=0.05, gamma=0.02)
     b.tau_max = max(init_tau - 0.35, min(init_tau + 0.35, new_tau))
     return new_surp, cow_err
+
+
+def arm_ik_goal(arm: object, goal_xyz: list[float], dev: torch.device) -> torch.Tensor:
+    """Solve 12-step damped-Jacobian IK from target EE xyz -> 7-DoF joint angles q."""
+    from jepa_core.worlds import Arm7DoFGraspWorld
+
+    assert isinstance(arm, Arm7DoFGraspWorld)
+    tgt = torch.tensor([(goal_xyz + [0.6, 0.0, 0.7])[:3]], device=dev, dtype=torch.float32)
+    q = torch.tensor([[0.2, -0.3, 0.1, -0.4, 0.1, 0.2, 0.0]], device=dev, dtype=torch.float32)
+    eye3 = 0.05 * torch.eye(3, device=dev, dtype=torch.float32).unsqueeze(0)
+    for _ in range(12):
+        _, jacs, ee = arm.fk_and_jacobians(q)
+        j_ee = jacs[-1]
+        dq = torch.linalg.solve(j_ee @ j_ee.transpose(-1, -2) + eye3, (tgt - ee).unsqueeze(-1))
+        q = (q + 0.65 * (j_ee.transpose(-1, -2) @ dq).squeeze(-1)).clamp(-1.8, 1.8)
+    return q[0]

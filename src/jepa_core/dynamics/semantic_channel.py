@@ -15,22 +15,27 @@ def ema_adaptive_depth(
     ema: torch.Tensor,
     var: torch.Tensor,
     init: torch.Tensor,
+    update: bool = True,
 ) -> int:
-    """Cold-start-safe online EMA surprise -> adaptive Leapfrog/Tao depth k in [1, k_max]."""
+    """Cold-start-safe Weber-Fechner EMA surprise -> adaptive depth k in [1, k_max]."""
     if surprise is None or k_max <= 1:
         return 1
     val = float(surprise) if isinstance(surprise, (int, float)) else float(surprise.detach().mean().item())  # noqa: E501
     if not bool(init.item()):
-        with torch.no_grad():
-            ema.fill_(val)
-            var.fill_(max(0.04 * val * val, 1e-4))
-            init.fill_(True)
+        if update:
+            with torch.no_grad():
+                ema.fill_(val)
+                var.fill_(max(0.04 * val * val, 1e-12))
+                init.fill_(True)
         return 1 if val <= 1e-12 else max(1, min(k_max, 1 + int(round(0.5 * (k_max - 1)))))
-    mu, v = float(ema.item()), max(float(var.item()), 1e-4)
+    mu = float(ema.item())
+    v_floor = max((1e-3 * max(abs(mu), 1e-6)) ** 2, 1e-12)
+    v = max(float(var.item()), v_floor)
     lvl = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, 2.0 * (val - mu) / math.sqrt(v)))))
-    with torch.no_grad():
-        ema.mul_(0.95).add_(0.05 * val)
-        var.mul_(0.95).add_(0.05 * (val - mu) ** 2)
+    if update:
+        with torch.no_grad():
+            ema.mul_(0.95).add_(0.05 * val)
+            var.mul_(0.95).add_(0.05 * (val - mu) ** 2)
     return max(1, min(k_max, 1 + int(round(lvl * (k_max - 1)))))
 
 
@@ -42,16 +47,17 @@ def metric_midpoint_dissipate(
     dt: float,
     gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Exact implicit-midpoint metric dissipation on kinetic momentum pi = p - A(q)."""
+    """Exact implicit-midpoint metric dissipation on kinetic momentum pi = p - A(q) (FP32 solve)."""
+    orig_dtype = p.dtype
     d = q.size(-1)
-    a_q = gauge_fn(q) if gauge_fn is not None else None
-    pi = p - a_q if a_q is not None else p
-    r_mat = torch.diag_embed(gamma)
-    rm = 0.5 * dt * (r_mat @ m_inv)
-    eye = torch.eye(d, device=q.device, dtype=q.dtype).expand_as(rm)
+    a_q = gauge_fn(q).float() if gauge_fn is not None else None
+    pi = p.float() - a_q if a_q is not None else p.float()
+    rm = 0.5 * dt * (torch.diag_embed(gamma.float()) @ m_inv.float())
+    eye = torch.eye(d, device=q.device, dtype=torch.float32).expand_as(rm)
     rhs = torch.einsum("...ij,...j->...i", eye - rm, pi).unsqueeze(-1)
     pi_new = torch.linalg.solve(eye + rm, rhs).squeeze(-1)
-    return pi_new + a_q if a_q is not None else pi_new
+    out = pi_new + a_q if a_q is not None else pi_new
+    return out.to(orig_dtype)
 
 
 class SemanticTransitionNet(nn.Module):

@@ -112,10 +112,11 @@ def build_physics_telemetry(
     cow_surprise: float, tau_enter: float, reanchored: bool = False,
     belief_trace_var: float = 0.0, belief_base_var: float = 0.0,
     focus: dict[str, Any] | None = None, uniform_shift: bool = False, cooldown_steps: int = 0,
+    e_ref: float = 1.0,
 ) -> dict[str, Any]:
     """Structured continuous physics telemetry + epistemic detail_request with anti-spam guard."""
-    denom_t = max(abs(tau_max), 0.25)
-    law, sev = ("REANCHOR_OVERRIDE", min(1.0, max(0.5, max(0.0, w_val - tau_max) / denom_t))) if reanchored else (("VIABILITY_BARRIER", min(1.0, (w_val - tau_max) / denom_t)) if w_val > tau_max else (("ENTROPY_MONOTONICITY", min(1.0, abs(last_ds) * 10.0)) if last_ds < -1e-5 else (("ENERGY_DRIFT", min(1.0, energy_drift / 2.0)) if energy_drift > 0.25 else (("DYNAMICS_SURPRISE", min(1.0, (cow_surprise - tau_enter) / max(tau_enter, 0.25))) if cow_surprise > tau_enter else ("NONE", 0.0)))))  # noqa: E501
+    denom_t, rel_e = max(abs(tau_max), 0.25), energy_drift / max(abs(e_ref), 1e-6)
+    law, sev = ("REANCHOR_OVERRIDE", min(1.0, max(0.5, max(0.0, w_val - tau_max) / denom_t))) if reanchored else (("VIABILITY_BARRIER", min(1.0, (w_val - tau_max) / denom_t)) if w_val > tau_max else (("ENTROPY_MONOTONICITY", min(1.0, abs(last_ds) * 10.0)) if last_ds < -1e-5 else (("ENERGY_DRIFT", min(1.0, rel_e / 2.0)) if rel_e > 0.25 else (("DYNAMICS_SURPRISE", min(1.0, (cow_surprise - tau_enter) / max(tau_enter, 1e-6))) if cow_surprise > tau_enter else ("NONE", 0.0)))))  # noqa: E501
     near_barrier = w_val > tau_max - 0.1 * denom_t
     high_belief = belief_trace_var > max(belief_base_var * 1.35, 1e-4) and belief_base_var > 0.0
     high_surp = cow_surprise > tau_enter and tau_enter > 0.0

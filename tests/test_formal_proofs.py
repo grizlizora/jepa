@@ -16,6 +16,7 @@ def test_z3_passivity_hj_bellman_aci_and_mutants() -> None:
     assert det["hj_monotonicity"] is True and det["hj_contraction"] is True
     assert det["zero_mock_passivity_sat"] is True and det["zero_mock_hj_sat"] is True
     assert det["zero_mock_hj_mono_sat"] is True and det["zero_mock_aci_sat"] is True
+    assert det["belief_joseph_nra"] is True and det["zero_mock_belief_joseph_sat"] is True
 
 
 def test_sympy_tao_generic_spd_cow_tikhonov_and_slq() -> None:
@@ -28,6 +29,7 @@ def test_sympy_tao_generic_spd_cow_tikhonov_and_slq() -> None:
     assert det["generic_degeneracy"] is True
     assert det["tikhonov_cow_spd"] is True and det["slq_hutchinson_unbiased"] is True
     assert det["tangent_so_scale_trans_invariant"] is True
+    assert det["kinetic_whitened_cholesky_identity"] is True
 
 
 def test_quint_typecheck_multiseed_and_twosided_itf_replay() -> None:

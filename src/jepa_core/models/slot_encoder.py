@@ -48,6 +48,7 @@ class SlotVisualEncoder(nn.Module):
         self.to_q = nn.Linear(hidden_dim, hidden_dim, bias=False)
         self.to_k = nn.Linear(hidden_dim, hidden_dim, bias=False)
         self.to_v = nn.Linear(hidden_dim, hidden_dim, bias=False)
+        self.mass_proj = nn.Linear(2, hidden_dim)
         self.gru = nn.GRUCell(hidden_dim, hidden_dim)
         self.mlp = nn.Sequential(
             nn.Linear(hidden_dim, hidden_dim * 2), nn.SiLU(), nn.Linear(hidden_dim * 2, hidden_dim)
@@ -72,9 +73,10 @@ class SlotVisualEncoder(nn.Module):
             s_prev = slots
             q_s = self.to_q(self.norm_slots(slots))
             logits = torch.einsum("bkd,bnd->bkn", q_s, k_tok) * self.scale
-            attn = F.softmax(logits, dim=1)
-            attn = attn / attn.sum(dim=-1, keepdim=True).clamp_min(1e-6)
-            updates = torch.einsum("bkn,bnd->bkd", attn, v_tok)
+            attn_raw = F.softmax(logits, dim=1)
+            occ = torch.cat([attn_raw.mean(dim=-1, keepdim=True), attn_raw.amax(dim=-1, keepdim=True)], dim=-1)  # noqa: E501
+            attn = attn_raw / attn_raw.sum(dim=-1, keepdim=True).clamp_min(1e-6)
+            updates = torch.einsum("bkn,bnd->bkd", attn, v_tok) + self.mass_proj(occ)
             slots = self.gru(
                 updates.reshape(-1, self.hidden_dim), s_prev.reshape(-1, self.hidden_dim)
             ).view(b, self.num_slots, self.hidden_dim)

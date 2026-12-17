@@ -126,8 +126,10 @@ export function mapToolCall(name: string, rawArgs: Record<string, unknown> = {})
   if (name === 'jepa_report_verdict' && (typeof rawArgs['verdict'] !== 'string' || !VERDICTS.has(rawArgs['verdict']))) throw new Error('INVALID_ARG:verdict');
   const hasGoal = Array.isArray(rawArgs['goal_xy']) || Array.isArray(rawArgs['goal_xyz']) || Array.isArray(rawArgs['goal_q']);
   if (name === 'jepa_plan_step' && !hasGoal) throw new Error('INVALID_ARG:goal_xy|goal_xyz|goal_q');
+  if (name === 'jepa_plan_step' && rawArgs['steps'] !== undefined && (typeof rawArgs['steps'] !== 'number' || !Number.isInteger(rawArgs['steps']) || rawArgs['steps'] < 1)) throw new Error('INVALID_ARG:steps');
   if (name === 'jepa_check_action' && !Array.isArray(rawArgs['action'])) throw new Error('INVALID_ARG:action');
   if (name === 'jepa_analyze_media' && !Array.isArray(rawArgs['paths'])) throw new Error('INVALID_ARG:paths');
+  if (name === 'jepa_inject_fault' && rawArgs['action'] !== 'apply' && rawArgs['action'] !== 'clear') throw new Error('INVALID_ARG:action');
   if (name === 'jepa_inject_fault' && rawArgs['action'] === 'apply' && (typeof rawArgs['id'] !== 'string' || rawArgs['id'].length === 0)) throw new Error('INVALID_ARG:id');
   return { cmd, args: rawArgs };
 }

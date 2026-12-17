@@ -52,7 +52,7 @@ function writeSyntheticWav(path: string, sr = 8000): void {
   writeFileSync(path, Buffer.concat([hdr, data]));
 }
 
-describe('jepa-live-qa stdio MCP server (v0.7.0)', () => {
+describe('jepa-live-qa stdio MCP server (v0.8.0)', () => {
   it('verifies 13 tools, verdicts, detail_request, zero_retrain, text_embed, formal & multimodal', async () => {
     const mediaDir = `/tmp/jmcp-frames-${process.pid}`;
     const wavPath = resolve(mediaDir, 'burst.wav');
@@ -80,7 +80,7 @@ describe('jepa-live-qa stdio MCP server (v0.7.0)', () => {
     try {
       const rInit = await rpc('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test' } });
       assert.equal(rInit.result?.['protocolVersion'], '2024-11-05');
-      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '0.7.0');
+      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '0.8.0');
       proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       assert.deepEqual((await rpc('ping')).result, {});
 
@@ -91,6 +91,8 @@ describe('jepa-live-qa stdio MCP server (v0.7.0)', () => {
 
       const rBadFault = await rpc('tools/call', { name: 'jepa_inject_fault', arguments: { action: 'apply' } });
       assert.equal(rBadFault.result?.['isError'], true);
+      assert.equal((await rpc('tools/call', { name: 'jepa_inject_fault', arguments: { action: 'bogus', id: 'OCCLUSION' } })).result?.['isError'], true);
+      assert.equal((await rpc('tools/call', { name: 'jepa_plan_step', arguments: { goal_xy: [0.2, 0.2], steps: 0 } })).result?.['isError'], true);
       const rBadRegime = await rpc('tools/call', { name: 'jepa_check_action', arguments: { action: [1.0, 0.0], regime_mode: '' } });
       assert.equal(rBadRegime.result?.['isError'], true);
       assert.match(String(parseToolText(rBadRegime)['error']), /INVALID_ARG:regime_mode/);
@@ -104,25 +106,17 @@ describe('jepa-live-qa stdio MCP server (v0.7.0)', () => {
       const rFormal = await rpc('tools/call', { name: 'jepa_verify_formal', arguments: { checks: ['z3', 'sympy', 'quint'] } });
       assert.equal(rFormal.result?.['isError'], false);
       assert.equal((parseToolText(rFormal)['data'] as Record<string, unknown>)['passed'], true);
-
       const rMedia = await rpc('tools/call', { name: 'jepa_analyze_media', arguments: { paths: [mediaDir], audio_path: wavPath, text_command: 'detect jump', text_embed: [0.3, -0.4, 0.5, 0.1], backbone: 'visual_conv', offline: true, use_slq: true, seed: 42 } });
       assert.equal(rMedia.result?.['isError'], false);
       const mData = parseToolText(rMedia)['data'] as Record<string, unknown>;
-      assert.equal(mData['multimodal_fused'], true);
-      assert.equal(mData['text_embed_dim'], 4);
+      assert.equal(mData['multimodal_fused'], true); assert.equal(mData['text_embed_dim'], 4);
       assert.equal(typeof mData['refined_desync_sec'], 'number');
       assert.ok(Array.isArray(mData['desync_scores']) && (mData['anomaly_frames'] as number[]).includes(5));
-
       const rArm = await rpc('tools/call', { name: 'jepa_start_world', arguments: { world: 'arm_7dof', seed: 42, integrator: 'tao', track_entropy: true } });
       assert.equal(rArm.result?.['isError'], false);
-      const rArmPlan = await rpc('tools/call', { name: 'jepa_plan_step', arguments: { goal_q: [0.3, -0.2, 0.15, -0.3, 0.1, 0.15, 0.0], steps: 3 } });
-      const apData = parseToolText(rArmPlan)['data'] as Record<string, unknown>;
-      assert.equal(apData['violations'], 0);
-      assert.ok(typeof apData['entropy_s'] === 'number' && (apData['last_ds'] as number) >= 0);
-
-      const rReset = await rpc('tools/call', { name: 'jepa_reset_world', arguments: {} });
-      assert.equal(rReset.result?.['isError'], false);
-      assert.equal((parseToolText(rReset)['data'] as Record<string, unknown>)['step'], 0);
+      const apData = parseToolText(await rpc('tools/call', { name: 'jepa_plan_step', arguments: { goal_q: [0.3, -0.2, 0.15, -0.3, 0.1, 0.15, 0.0], steps: 3 } }))['data'] as Record<string, unknown>;
+      assert.equal(apData['violations'], 0); assert.ok(typeof apData['entropy_s'] === 'number' && (apData['last_ds'] as number) >= 0);
+      assert.equal((parseToolText(await rpc('tools/call', { name: 'jepa_reset_world', arguments: {} }))['data'] as Record<string, unknown>)['step'], 0);
 
       const rStart2 = await rpc('tools/call', { name: 'jepa_start_world', arguments: { world: 'two_room', seed: 42, physics_prior: { friction: 0.8, zones: [{ label: 'puddle', center: [0.5, 0.5], radius: 0.15, friction: 0.08, fragility: 0.9 }] }, text_embed: [0.1, 0.2, -0.3, 0.4] } });
       const s2Data = parseToolText(rStart2)['data'] as Record<string, unknown>, sha0 = s2Data['base_sha256'];

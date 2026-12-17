@@ -99,6 +99,7 @@ def zone_patch_weights(
     if not zones:
         return w
     cs = (torch.arange(side, device=device, dtype=torch.float32) + 0.5) / float(max(1, side))
+    half = 0.5 / float(max(1, side))
     gy, gx = torch.meshgrid(cs, cs, indexing="ij")
     fx, fy = gx.flatten(), gy.flatten()
     for z in zones:
@@ -106,7 +107,7 @@ def zone_patch_weights(
         if "bbox" not in z or (fr is not None and frame_idx is not None and not (fr[0] <= frame_idx <= fr[1])):  # noqa: E501
             continue
         x0, y0, x1, y1 = z["bbox"]
-        inside = (fx >= x0) & (fx <= x1) & (fy >= y0) & (fy <= y1)
+        inside = (fx + half >= x0) & (fx - half <= x1) & (fy + half >= y0) & (fy - half <= y1)
         boost = 1.5 + 2.0 * float(z.get("fragility", 0.0)) + sum(abs(v) for v in (z.get("geometry") or {}).values())  # noqa: E501
         w = torch.where(inside, w * boost, w)
     return w

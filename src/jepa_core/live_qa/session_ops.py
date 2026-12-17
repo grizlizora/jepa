@@ -1,10 +1,11 @@
-"""Session bundle container, physics wrappers, and O(A) latent MPC action selector."""
+"""Session bundle container, physics wrappers, IK goal encoder & O(A) latent MPC selector."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 
 import torch
+import torch.nn.functional as F
 
 from jepa_core import worlds as wr
 from jepa_core.dynamics import CoWFastLinear, GenericEntropyStep, SymplecticPredictor, ViabilitySDF
@@ -33,9 +34,7 @@ class SessionBundle:
 
 def apply_probe(z: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
     return torch.cat([z.float(), torch.ones(*z.shape[:-1], 1, device=z.device)], dim=-1) @ w
-
 def step_world_phys(st: torch.Tensor, act: torch.Tensor, fault_id: str | None, b: SessionBundle) -> torch.Tensor:  # noqa: E501
-    """Apply world physics step with active domain fault injection."""
     cur = st.clone()
     if fault_id == "IMPULSE_NOISE":
         cur[:, -2:] = cur[:, -2:] + 0.15
@@ -50,7 +49,6 @@ def step_world_phys(st: torch.Tensor, act: torch.Tensor, fault_id: str | None, b
         nxt = nxt.clone()
         nxt[:, 2:4] = nxt[:, 2:4] + 0.35 * act.clamp(-1.0, 1.0)
     return nxt
-
 def is_state_unsafe(st: torch.Tensor, b: SessionBundle) -> bool:
     if b.arm is not None:
         _, _, ee = b.arm.fk_and_jacobians(st[:, :7])
@@ -60,20 +58,18 @@ def is_state_unsafe(st: torch.Tensor, b: SessionBundle) -> bool:
     phys = b.vis.phys if b.vis is not None else b.maze
     assert phys is not None
     return bool((phys.signed_distance(st) > 0.0).any().item())
-
-
 def _encode_goal(
     b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float, dev: torch.device,
     goal_xyz: list[float] | None = None, goal_q: list[float] | None = None,
 ) -> torch.Tensor:
+    from jepa_core.live_qa.session_state import arm_ik_goal
     if b.arm is not None:
         gs = torch.zeros(1, 1, 14, device=dev)
         if goal_q is not None:
             q_t = torch.tensor(goal_q[:7], device=dev, dtype=torch.float32)
             gs[0, 0, : q_t.numel()] = q_t
         elif goal_xyz is not None:
-            gx, gy, gz = (goal_xyz + [0.6, 0.0, 0.7])[:3]
-            gs[0, 0, :3] = torch.tensor([gx, gy, gz - 0.7], device=dev).clamp(-1.2, 1.2)
+            gs[0, 0, :7] = arm_ik_goal(b.arm, goal_xyz, dev)
         return b.enc(gs)[1][:, 0]
     g2 = goal_xy if goal_xy is not None else [0.40, 0.40]
     if b.c3d is not None:
@@ -96,7 +92,7 @@ def symp_step_mech(b: SessionBundle, zn: torch.Tensor, act: torch.Tensor, c_sem:
     return b.symp.step(zn, act)
 
 def select_safe_action(zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float, last_err: float, z_goal: torch.Tensor | None = None, goal_xyz: list[float] | None = None, goal_q: list[float] | None = None, c_sem: torch.Tensor | None = None, tau_override: float | None = None) -> torch.Tensor:  # noqa: E501
-    """Pure latent shielded MPC scaled by action_bound & dt with lexicographic barrier fallback."""
+    """Pure latent shielded MPC scaled by action_bound & dt with CoW + SDF barrier fallback."""
     dev, ab, lat, q_dim = zt.device, b.action_bound, 2 * b.symp.q_dim, b.symp.q_dim
     tau_eff = b.tau_max if tau_override is None else tau_override
     zg = _encode_goal(b, goal_xy, goal_yaw, dev, goal_xyz, goal_q) if z_goal is None else z_goal
@@ -115,17 +111,22 @@ def select_safe_action(zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] 
         return cands[err.masked_fill(~(safe if safe.any() else near_min), float("inf")).argmin()].unsqueeze(0)  # noqa: E501
     a_seq = torch.zeros(1, horizon, b.act_dim, device=dev, requires_grad=True)
     a_opt, zt_d, zg_d = torch.optim.Adam([a_seq], lr=0.14 * ab), zt.detach(), zg.detach()
-    z_in = torch.cat([zt_d, c_sem], -1) if (c_sem is not None and b.symp.sem is not None) else zt_d
     best_a, best_obj = torch.zeros(1, b.act_dim, device=dev), float("inf")
+    def _roll_cow(a_cl: torch.Tensor) -> torch.Tensor:
+        zn, out = zt_d, []
+        for k in range(horizon):
+            zn = symp_step_mech(b, zn, a_cl[:, k], c_sem) + b.cow(torch.cat([zn, a_cl[:, k]], -1), surprise=last_err)  # noqa: E501
+            out.append(zn)
+        return torch.stack(out, dim=1)
     with torch.enable_grad():
         for _ in range(12):
             a_opt.zero_grad()
-            zr = b.symp.rollout(z_in, a_seq.clamp(-ab, ab))[..., :lat]
-            (6.0 * (zr[:, :, :q_dim] - zg_d[:, None, :q_dim]).square().mean() + 0.35 * (zr[:, :, q_dim:] - zg_d[:, None, q_dim:]).square().mean()).backward()  # noqa: E501
+            zr = _roll_cow(a_seq.clamp(-ab, ab))
+            (6.0 * (zr[:, :, :q_dim] - zg_d[:, None, :q_dim]).square().mean() + 0.35 * (zr[:, :, q_dim:] - zg_d[:, None, q_dim:]).square().mean() + 4.0 * F.relu(b.sdf(zr.reshape(-1, lat)) - tau_eff).square().mean()).backward()  # noqa: E501
             a_opt.step()
             with torch.no_grad():
                 a_n = a_seq.clamp(-ab, ab)
-                zr_n = b.symp.rollout(z_in, a_n)[..., :lat]
+                zr_n = _roll_cow(a_n)
                 sc = float((6.0 * (zr_n[:, :, :q_dim] - zg_d[:, None, :q_dim]).square().mean() + 0.35 * (zr_n[:, :, q_dim:] - zg_d[:, None, q_dim:]).square().mean()).item())  # noqa: E501
                 if float(b.sdf(zr_n.reshape(-1, lat)).max().item()) <= tau_eff and sc < best_obj:
                     best_obj, best_a = sc, a_n[:, 0].clone()

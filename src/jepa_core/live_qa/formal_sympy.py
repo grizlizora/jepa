@@ -95,10 +95,18 @@ def run_sympy_proofs() -> dict[str, Any]:
         and sp.simplify(sp.trigsimp(cos_tr - cos_raw)) == 0
     )
 
+    # 6. 2x2 Cholesky kinetic whitening: M^-1 = L L^T => L^T M L = I, 0.5||L^T pi||^2 = 0.5 pi^T M^-1 pi  # noqa: E501
+    lt_pi, l_pi = l_m.T * pv, l_m * pv
+    m_mat = m_inv.inv()
+    chol_ke = sp.simplify(sp.Rational(1, 2) * (lt_pi.T * lt_pi)[0] - k0) == 0
+    chol_white = sp.simplify(l_m.T * m_mat * l_m - eye2) == sp.zeros(2)
+    chol_wrong_l_fails = sp.simplify(sp.Rational(1, 2) * (l_pi.T * l_pi)[0] - k0) != 0
+
     det = {
         "tao_det_one": tao_det, "tao_symplectic": tao_symp, "tao_u1_gauge_symplectic": tao_gauge,
         "generic_spd_passivity": generic_dk, "generic_energy_conserved": generic_de,
         "generic_degeneracy": generic_degen, "tikhonov_cow_spd": cow_spd,
         "slq_hutchinson_unbiased": slq_unbiased, "tangent_so_scale_trans_invariant": tangent_inv,
+        "kinetic_whitened_cholesky_identity": chol_ke and chol_white and chol_wrong_l_fails,
     }
     return {"passed": all(det.values()), "skipped": False, "details": det}

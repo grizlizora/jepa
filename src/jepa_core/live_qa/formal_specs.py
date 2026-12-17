@@ -54,6 +54,14 @@ SMT_PROOFS: dict[str, tuple[str, str]] = {
         "(define-fun n () Real (+ a (* g (- al e))))(assert (not (and (>= n (- g)) (<= n (+ 1.0 g)))))(check-sat)",  # noqa: E501
         "unsat",
     ),
+    "belief_joseph_nra": (
+        "(set-logic QF_NRA)(declare-const p Real)(declare-const r Real)(declare-const m Real)"
+        "(assert (> p 0.0))(assert (> r 0.0))(assert (and (>= m 0.0) (<= m 1.0)))"
+        "(define-fun k () Real (/ (* m p) (+ p r)))"
+        "(define-fun pnew () Real (+ (* (- 1.0 k) (- 1.0 k) p) (* k k r)))"
+        "(assert (not (and (> pnew 0.0) (<= pnew p))))(check-sat)",
+        "unsat",
+    ),
 }
 
 __all__ = ["SMT_PROOFS", "run_sympy_proofs"]

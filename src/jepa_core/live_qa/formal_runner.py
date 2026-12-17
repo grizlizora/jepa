@@ -33,12 +33,14 @@ def _check_z3() -> dict[str, Any]:
     mut_hj = SMT_PROOFS["hj_contraction"][0].replace("(< g 1.0)", "(= g 1.5)").replace("(<= (ab (- tu tv)) (* g linf))", "(<= (ab (- tu tv)) linf)")  # noqa: E501
     mut_hjm = SMT_PROOFS["hj_monotonicity"][0].replace("(> g 0.0)", "(< g 0.0)")
     mut_aci = SMT_PROOFS["aci_nra"][0].replace("(assert (=> (<= a 0.0) (= e 0.0)))", "")
+    mut_bel = SMT_PROOFS["belief_joseph_nra"][0].replace("(<= m 1.0)", "(<= m 3.0)")
     all_q = {
         **SMT_PROOFS,
         "zero_mock_passivity_sat": (mut_pass, "sat"),
         "zero_mock_hj_sat": (mut_hj, "sat"),
         "zero_mock_hj_mono_sat": (mut_hjm, "sat"),
         "zero_mock_aci_sat": (mut_aci, "sat"),
+        "zero_mock_belief_joseph_sat": (mut_bel, "sat"),
     }
     res: dict[str, bool] = {}
     for k, (smt, want) in all_q.items():

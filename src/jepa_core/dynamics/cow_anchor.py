@@ -38,16 +38,16 @@ def anchor_mse(
 def project_nullspace_grad(
     g_b: torch.Tensor, h_anc: torch.Tensor, mu: float | None = None
 ) -> torch.Tensor:
-    """Tikhonov/EWC R x R natural-gradient solve (I_R + mu * H^T H)^-1 g_b (strictly SPD)."""
-    hf, gf = h_anc.detach().float(), g_b.detach().float()
+    """Scale-invariant float64 Tikhonov/EWC solve (I_R + (mu/scale) H^T H)^-1 g_b (strictly SPD)."""
+    hf, gf = h_anc.detach().to(torch.float64), g_b.detach().to(torch.float64)
     n, r = hf.size(0), gf.size(0)
     if mu is None:
-        # Smooth nullspace-to-EWC blend across n == r (nullspace n < r, smooth EWC n >= r)
         deficit = max(0.0, float(r - n)) / max(1.0, float(r))
         mu_eff = (0.5 / max(1, n)) + 2e5 * (deficit * deficit)
     else:
         mu_eff = mu
-    gram = torch.eye(r, device=hf.device, dtype=hf.dtype) + mu_eff * (hf.T @ hf)
+    scale = (hf.square().sum() / float(max(1, r))).clamp_min(1e-12)
+    gram = torch.eye(r, device=hf.device, dtype=torch.float64) + (mu_eff / scale) * (hf.T @ hf)
     return torch.linalg.solve(gram, gf).to(g_b.dtype)
 
 

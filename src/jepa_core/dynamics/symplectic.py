@@ -65,8 +65,8 @@ class SymplecticPredictor(nn.Module):
         pi = p - self.gauge(q) if self.gauge is not None else p
         return sc.metric_midpoint_dissipate(q, p, self.full_mass(q), self.dissipation_rate(q, pi), dt_eff, self.gauge)  # noqa: E501
 
-    def adaptive_steps(self, surprise: torch.Tensor | float | None) -> int:
-        return sc.ema_adaptive_depth(surprise, self.k_max, self._surp_ema, self._surp_var, self._surp_init)  # noqa: E501
+    def adaptive_steps(self, surprise: torch.Tensor | float | None, update: bool | None = None) -> int:  # noqa: E501
+        return sc.ema_adaptive_depth(surprise, self.k_max, self._surp_ema, self._surp_var, self._surp_init, update=self.training if update is None else update)  # noqa: E501
 
     def step_4d(self, z4: torch.Tensor, a: torch.Tensor, sub_dt: float | None = None, c_sem: torch.Tensor | None = None) -> torch.Tensor:  # noqa: E501
         assert self.full_mass is not None
@@ -122,6 +122,9 @@ class SymplecticPredictor(nn.Module):
             z4 = torch.cat([z0[..., : 2 * d], z0[..., : 2 * d]], -1)
             for t in range(actions.size(1)):
                 z4 = self._tao_advance(z4, actions[:, t], self.dt, self.adaptive_steps(surprise), c, True)  # noqa: E501
+                if self.jump is not None:
+                    dz = self.jump(z4[..., :d], z4[..., d : 2 * d], actions[:, t])
+                    z4 = z4 + torch.cat([dz, dz], dim=-1)
                 c = self.sem.step_sem(c, actions[:, t]) if (c is not None and self.sem is not None) else None  # noqa: E501
                 zs.append(torch.cat([z4[..., : 2 * d], c], -1) if c is not None else z4[..., : 2 * d])  # noqa: E501
             return torch.stack(zs, dim=1)

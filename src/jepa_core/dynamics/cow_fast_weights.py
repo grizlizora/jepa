@@ -64,7 +64,8 @@ class CoWFastLinear(nn.Module):
             return torch.tensor(0.0, device=self.fast_a.device, dtype=self.fast_a.dtype)
         s = torch.as_tensor(surprise, device=self.fast_a.device, dtype=self.fast_a.dtype).detach()
         if s.ndim >= 1 and s.numel() > 1:
-            return (s > self.tau_enter).to(self.fast_a.dtype).unsqueeze(-1)
+            g = (s > self.tau_enter).to(self.fast_a.dtype)
+            return g if (s.ndim >= 2 and s.shape[-1] == 1) else g.unsqueeze(-1)
         level = float(s.mean().item())
         self._active = (level > self.tau_exit) if self._active else (level > self.tau_enter)
         return torch.tensor(1.0 if self._active else 0.0, device=s.device, dtype=s.dtype)

@@ -89,7 +89,7 @@ def cfm_loss(
     z_0: torch.Tensor | None = None,
 ) -> torch.Tensor:
     """Conditional Flow Matching loss ||v_theta(Z_tau, tau, z_t, a) - (Z - Z_0)||^2."""
-    noise = torch.randn_like(z_next) if z_0 is None else z_0
+    noise = (torch.randn_like(z_next) * field.noise_scale) if z_0 is None else z_0
     tau = torch.rand((*z_next.shape[:-1], 1), device=z_next.device, dtype=z_next.dtype)
     z_tau = (1.0 - tau) * noise + tau * z_next
     target = z_next - noise

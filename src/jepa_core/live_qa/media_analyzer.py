@@ -16,18 +16,8 @@ from jepa_core.dynamics import (
     self_supervised_sdf_loss,
 )
 from jepa_core.eval import rankme, rollout_drift
-from jepa_core.live_qa.media_coarse_fine import (
-    analyze_photo_spatial,
-    compute_media_belief_var,
-    fine_zoom_video_window,
-    localize_slot_anomaly,
-)
-from jepa_core.live_qa.media_features import (
-    DinoTemporalNeck,
-    causal_innovation,
-    extract_dinov2_features,
-    loo_inliers,
-)
+from jepa_core.live_qa import media_coarse_fine as mcf
+from jepa_core.live_qa import media_features as mf
 from jepa_core.live_qa.media_loader import load_media_frames_meta
 from jepa_core.live_qa.media_multimodal import run_multimodal_media
 from jepa_core.live_qa.symbiotic_bridge import (
@@ -55,9 +45,13 @@ def analyze_media(
     _, resolved_prior = encode_physics_prior(physics_prior, sem_dim=8, device=dev, text_embed=text_embed)  # noqa: E501
     frames, orig_hw, src_n, samp_idx, frames_224 = load_media_frames_meta(paths, dev, max_frames=max_frames, allow_single=True)  # noqa: E501
     if src_n == 1:
-        return analyze_photo_spatial(frames, frames_224, orig_hw, backbone, offline, dev, resolved_prior)  # noqa: E501
+        res_p = mcf.analyze_photo_spatial(frames, frames_224, orig_hw, backbone, offline, dev, resolved_prior)  # noqa: E501
+        if audio_path is not None or text_command is not None or text_embed is not None:
+            z_p = F.adaptive_avg_pool2d(frames[0], (2, 2)).reshape(1, 1, 12)
+            res_p.update(run_multimodal_media(z_p, paths, audio_path, False, text_command, dev, [0], align_steps=min(align_steps, 8), text_embed=text_embed, zones=resolved_prior.get("zones")))  # noqa: E501
+        return res_p
     num_frames = int(frames.size(1))
-    dino_feats = extract_dinov2_features(frames_224, offline=offline) if backbone in ("auto", "dinov2") else None  # noqa: E501
+    dino_feats = mf.extract_dinov2_features(frames_224, offline=offline) if backbone in ("auto", "dinov2") else None  # noqa: E501
     if backbone == "dinov2" and dino_feats is None:
         raise RuntimeError("DINOv2-small unavailable offline; pass backbone='visual_conv'")
 
@@ -65,7 +59,7 @@ def analyze_media(
     if dino_feats is not None:
         backbone_used, raw_feat = "dinov2-small", dino_feats[0]
         obs_in = torch.cat([torch.cat([dino_feats[:, :1], dino_feats[:, :-1]], 1), dino_feats], -1)
-        enc: torch.nn.Module = DinoTemporalNeck(in_dim=obs_in.size(-1), hid=48, lat=lat).to(dev)
+        enc: torch.nn.Module = mf.DinoTemporalNeck(in_dim=obs_in.size(-1), hid=48, lat=lat).to(dev)
     else:
         backbone_used, raw_feat, obs_in = "visual_conv", F.avg_pool2d(frames[0], 8).flatten(1), stack_frames(frames, k=2)  # noqa: E501
         enc = VisualConvEncoder(in_channels=6, hidden_dim=48, latent_dim=lat).to(dev)
@@ -97,8 +91,8 @@ def analyze_media(
     with torch.no_grad():
         h_fin, z_fin = enc(obs_in)
         pred_err = (symp.step(z_fin[:, :-1], acts) - z_fin[:, 1:]).norm(dim=-1)[0]
-        s = causal_innovation(raw_feat, z_fin, pred_err)
-        inliers = loo_inliers(s)
+        s = mf.causal_innovation(raw_feat, z_fin, pred_err)
+        inliers = mf.loo_inliers(s)
         cln = z_fin[:, 1:][:, inliers] if inliers.any() else z_fin[:, 1:]
         cow.calibrate_gate(s[inliers] if inliers.any() else s, k_std=1.5)
     sdf_opt = torch.optim.Adam(sdf.parameters(), lr=2e-2)
@@ -113,9 +107,9 @@ def analyze_media(
         anoms = [t + 1 for t in range(num_frames - 1) if (not inliers[t]) or w_scores[t] > tau_max]
         src_anoms = [samp_idx[min(i, len(samp_idx) - 1)] for i in anoms]
         drift = rollout_drift(symp.rollout(z_fin[:, 0], acts), z_fin[:, 1:])
-    bel_var, bel_base = compute_media_belief_var(z_fin, symp, acts)
-    focus, uniform_shift = localize_slot_anomaly(frames, dev, resolved_prior.get("zones"), samp_idx)
-    fine_zoom = fine_zoom_video_window(paths, src_anoms[0], src_n, dev) if (src_anoms and src_n > num_frames) else None  # noqa: E501
+    bel_var, bel_base = mcf.compute_media_belief_var(z_fin, symp, acts, inliers)
+    focus, uniform_shift = mcf.localize_slot_anomaly(frames, dev, resolved_prior.get("zones"), samp_idx)  # noqa: E501
+    fine_zoom = mcf.fine_zoom_video_window(paths, src_anoms[0], src_n, dev) if (src_anoms and src_n > num_frames) else None  # noqa: E501
     if fine_zoom is not None:
         focus["frame_window"] = fine_zoom["window"]
         focus["refined_anomaly_frame"] = fine_zoom["refined_anomaly_frame"]

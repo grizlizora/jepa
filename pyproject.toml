@@ -1,7 +1,7 @@
 [project]
 name = "jepa-core"
-version = "0.7.0"
-description = "Minimal Hybrid Quantum-Biological JEPA Core & Toy-World Proof"
+version = "0.8.0"
+description = "Hybrid Symplectic JEPA Physics & Safety Coprocessor (Tao 4d, GENERIC, BeliefFilter, State-SDF Shield, CoW, 13-Tool MCP & Formal Proofs)"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [

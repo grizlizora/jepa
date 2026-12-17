@@ -40,7 +40,11 @@ class MaskedTokenPredictor(nn.Module):
     def forward(self, tokens: torch.Tensor, mask: torch.Tensor) -> torch.Tensor:
         """Predict all token positions [B, N, D] using only unmasked (~mask) context tokens."""
         b, n, d = tokens.shape
-        pos = self.pos_emb[:, :n]
+        pos = (
+            self.pos_emb
+            if n == self.pos_emb.size(1)
+            else F.interpolate(self.pos_emb.transpose(1, 2), size=n, mode="linear", align_corners=False).transpose(1, 2)  # noqa: E501
+        )
         kv = tokens + pos
         q = self.mask_tok.expand(b, n, d) + pos
         # key_padding_mask=True hides masked target patches from attending keys/values

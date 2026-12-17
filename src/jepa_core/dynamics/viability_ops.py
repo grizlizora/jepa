@@ -86,10 +86,12 @@ def calibrate_conformal_tau(
 
 
 def update_conformal_tau(
-    tau_max: float, violated: bool, alpha: float = 0.05, gamma: float = 0.05
+    tau_max: float, violated: bool, alpha: float = 0.05, gamma: float = 0.05,
+    tau_min: float = -0.65, tau_max_cap: float = 2.0,
 ) -> float:
-    """Gibbs & Candes Adaptive Conformal Inference (ACI) threshold update."""
-    return float(tau_max + gamma * (alpha - (1.0 if violated else 0.0)))
+    """Bounded Gibbs & Candes Adaptive Conformal Inference (ACI) threshold update."""
+    val = float(tau_max + gamma * (alpha - (1.0 if violated else 0.0)))
+    return max(float(tau_min), min(float(tau_max_cap), val))
 
 
 def hj_viability_loss(
@@ -101,6 +103,7 @@ def hj_viability_loss(
     gamma: float = 0.95,
     num_samples: int = 16,
     action_bound: float = 1.0,
+    r_bounds: tuple[float, float] = (-1.0, 1.0),
 ) -> torch.Tensor:
     """Hamilton-Jacobi viability Bellman loss: r(z) >= max(l_unsafe, gamma * min_a r(f(z, a)))."""
     n, d = z_t.shape[0], z_t.shape[-1]
@@ -112,6 +115,6 @@ def hj_viability_loss(
             z_t.detach().repeat_interleave(num_samples, dim=0), acts.reshape(-1, act_dim)
         ).view(n, num_samples, d)
         u_lbl = unsafe_lbl.to(z_t.dtype)
-        r_min = sdf.raw_sdf(z_next).min(dim=1).values.clamp(u_lbl.min(), u_lbl.max())
+        r_min = sdf.raw_sdf(z_next).min(dim=1).values.clamp(r_bounds[0], r_bounds[1])
         target = torch.maximum(u_lbl, gamma * r_min)
     return torch.nn.functional.mse_loss(sdf.raw_sdf(z_t), target)

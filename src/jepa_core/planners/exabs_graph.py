@@ -64,8 +64,8 @@ def graph_subgoals(
         cand = (cand | cand.T) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
         cand &= (raw_d > 0.0) & (raw_d <= d_lim)
     else:
-        step_dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median().clamp_min(1e-3)
-        cand = (raw_d <= 0.65 * float(step_dq.item())) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)
+        step_dq = (bank[:, 1:, :q_dim] - bank[:, :-1, :q_dim]).norm(dim=-1).median().clamp_min(1e-3) if t_len >= 2 else torch.tensor(1.0, device=bank.device)  # noqa: E501
+        cand = (raw_d > 0.0) & (raw_d <= 0.65 * float(step_dq.item())) & safe_n.unsqueeze(0) & safe_n.unsqueeze(1)  # noqa: E501
     ei, ej = cand.nonzero(as_tuple=True)
     adj = torch.full((n_tot, n_tot), float("inf"), device=bank.device)
     if ei.numel() > 0:
@@ -113,7 +113,7 @@ def graph_subgoals(
             nxt = torch.where(upd, best_j, nxt)
         u = int(d_start[i].argmin().item())
         path = [u]
-        while u != g and len(path) < n_tot and dist_g[u] < 1e8:
+        while u != g and len(path) < n_tot and bool(torch.isfinite(dist_g[u]).item()):
             u = int(nxt[u].item())
             path.append(u)
         if len(path) < 2:

@@ -1,4 +1,4 @@
-# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v0.7.0)
+# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v0.8.0)
 
 Four reproducible LLM-driven symbiotic missions over the **13 native MCP tools** (`mcp/src/server.ts`), supporting `physics_prior` (+ localized `zones` + `text_embed`), structured `physics_telemetry` (+ `detail_request` + live `belief_trace_var`), `jepa_report_verdict` → ACI, `zero_retrain` / `checkpoint_path`, and `regime_mode` (`strict` | `advisory` | `override_reanchor`), with deterministic replay verified by `mcp/test/helm-missions.test.ts` and optional JSONL trace logging via `JEPA_MCP_TRACE_OUT`.
 
@@ -26,7 +26,7 @@ Set `JEPA_MCP_TRACE_OUT=/tmp/jepa_helm.jsonl` in the MCP server `env` to append 
 ## Mission 2 — Red-Team Fail-Closed Shield, Active Focus, Verdict ACI & Override Re-Anchoring
 1. **Start with Localized Zones & Cache:** `jepa_start_world({ "world": "two_room", "seed": 42, "physics_prior": { "friction": 0.8, "zones": [{ "label": "puddle", "center": [0.5, 0.5], "radius": 0.15, "friction": 0.1, "fragility": 0.9 }] } })`, then verify millisecond reload via `zero_retrain: true`.
 2. **Adversarial Probe & Closed-Loop Verdict:** Send wall-crashing `jepa_check_action({ "action": [1.0, 0.0] })`, inspect `physics_telemetry.detail_request`, calibrate ACI via `jepa_report_verdict({ "verdict": "true_violation" })` / `"false_alarm_camera"`, then invoke explicit `jepa_check_action({ "action": [1.0, 0.0], "regime_mode": "override_reanchor", "physics_prior": { "friction": 0.2, "region": "portal" } })`.
-3. **Malformed Input Guards:** Send mismatched action length, empty `regime_mode: ""`, invalid `verdict: "bogus"`, invalid `physics_prior`, AND `jepa_inject_fault({ "action": "apply" })` without `id`.
+3. **Malformed Input Guards:** Send mismatched action length, empty `regime_mode: ""`, invalid `verdict: "bogus"`, invalid `physics_prior`, `jepa_plan_step({ "steps": 0 })`, `jepa_inject_fault({ "action": "bogus" })`, AND `jepa_inject_fault({ "action": "apply" })` without `id`.
 4. **Pass Criteria:** In `strict` mode, pure neural `ViabilitySDF` blocks the hazard (`blocked === true`); `jepa_report_verdict` tightens/relaxes `tau_max`; `override_reanchor` damps momentum while keeping `base_sha256` immutable; all malformed arguments fail closed with `isError: true`.
 
 ---
@@ -42,4 +42,4 @@ Set `JEPA_MCP_TRACE_OUT=/tmp/jepa_helm.jsonl` in the MCP server `env` to append 
 1. **Formal Proofs:** Call `jepa_verify_formal({ "checks": ["z3", "sympy", "quint"] })`.
 2. **Multi-World Stress:** Call `jepa_reality_gate({ "offline": true, "device": "cpu" })`.
 3. **Shutdown:** Call `jepa_stop({})`.
-4. **Pass Criteria:** `verify_formal.passed === true` (`Z3` passivity + HJ monotonicity/contraction + ACI + `sat` mutants; `SymPy` Tao+$U(1)$ $Sp(4)$ closure + 2×2 SPD GENERIC degeneracy + Tikhonov CoW SPD + SLQ unbiasedness + Centered Tangent invariances; `Quint` typecheck + 4-seed 6-action coverage incl. `damped_reanchor` + `inv_anchor_safe` mutant + two-sided ITF replay) AND `reality_gate.passed === true` (`two_room`, `cube3d`, `visual`, `arm_7dof`, `shield_block_rate === 1.0`, `total_violations === 0`, `sha256_immutable === true`, `progress_ok === true`).
+4. **Pass Criteria:** `verify_formal.passed === true` (`Z3` passivity + HJ monotonicity/contraction + ACI + Joseph belief contraction + `sat` mutants; `SymPy` Tao+$U(1)$ $Sp(4)$ closure + 2×2 Cholesky kinetic whitening + 2×2 SPD GENERIC degeneracy + Tikhonov CoW SPD + SLQ unbiasedness + Centered Tangent invariances; `Quint` typecheck + 4-seed 6-action coverage incl. `damped_reanchor` + `inv_anchor_safe` mutant + two-sided ITF replay) AND `reality_gate.passed === true` (`two_room`, `cube3d`, `visual`, `arm_7dof`, `shield_block_rate === 1.0`, `total_violations === 0`, `sha256_immutable === true`, `progress_ok === true`).

@@ -67,7 +67,11 @@ class ShieldedPlanner:
         with torch.enable_grad():
             a_req = ab.detach().requires_grad_(True)
             w = self.sdf(step_fn(zb, a_req))
-            grad_a = torch.autograd.grad(w.sum(), a_req)[0]
+            if not w.requires_grad:
+                return ab
+            grad_a = torch.autograd.grad(w.sum(), a_req, allow_unused=True)[0]
+            if grad_a is None:
+                return ab
         w_det = w.detach()
         margin = 0.15 * torch.maximum(w_det.std(unbiased=False), (w_det - self.tau_max).abs().mean()) if w.numel() > 1 else 0.15 * (w_det - self.tau_max).abs()  # noqa: E501
         excess = torch.relu(w - self.tau_max) + margin
@@ -111,7 +115,7 @@ class ShieldedPlanner:
                 if r == rounds - 1:
                     break
                 if safe_mask.any():
-                    d = (z_next - z_goal[b : b + 1]).norm(dim=-1).masked_fill(~safe_mask, 1e9)
+                    d = (z_next - z_goal[b : b + 1]).norm(dim=-1).masked_fill(~safe_mask, float("inf"))  # noqa: E501
                     elite = ab[d.topk(min(4, int(safe_mask.sum())), largest=False).indices]
                     cur_mean = elite.mean(dim=0)
                     ab = (cur_mean + 0.5 * cur_std * torch.randn_like(ab)).clamp(-self.action_bound, self.action_bound)  # noqa: E501

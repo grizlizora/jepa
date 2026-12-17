@@ -97,7 +97,9 @@ def load_bundle_checkpoint(
 ) -> SessionBundle:
     """Load SessionBundle from disk and verify base_sha256 integrity fail-closed."""
     data = torch.load(Path(path), map_location="cpu", weights_only=True)
-    b, _ = build_bundle_shells(world, dev, str(data.get("integrator", integrator)), bool(data.get("track_entropy", track_entropy)))  # noqa: E501
+    if str(data.get("integrator")) != integrator or bool(data.get("track_entropy")) != track_entropy:  # noqa: E501
+        raise ValueError("CHECKPOINT_METADATA_MISMATCH")
+    b, _ = build_bundle_shells(world, dev, integrator, track_entropy)
     b.enc.load_state_dict(data["enc"])
     b.symp.load_state_dict(data["symp"])
     b.sdf.load_state_dict(data["sdf"])
