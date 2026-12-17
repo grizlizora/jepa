@@ -19,10 +19,13 @@ def _shoot_reversibility(
     act_dim: int,
     num_samples: int,
     opt_steps: int,
+    action_bound: float = 1.0,
 ) -> torch.Tensor:
     n, d = zc.size(0), zc.size(-1)
     with torch.no_grad():
-        a_cand = torch.rand(n, num_samples, act_dim, device=zc.device, dtype=zc.dtype) * 2.0 - 1.0
+        a_cand = (
+            torch.rand(n, num_samples, act_dim, device=zc.device, dtype=zc.dtype) * 2.0 - 1.0
+        ) * action_bound
         z_back = step_fn(
             zc.repeat_interleave(num_samples, dim=0), a_cand.reshape(-1, act_dim)
         ).view(n, num_samples, d)
@@ -40,7 +43,7 @@ def _shoot_reversibility(
             with torch.no_grad():
                 gnorm2 = g_a.square().sum(dim=-1, keepdim=True).clamp_min(1e-8)
                 step = 1.5 * per_err.unsqueeze(-1) / gnorm2 * g_a
-                a_var = (a_var - step).clamp(-1.0, 1.0).requires_grad_(True)
+                a_var = (a_var - step).clamp(-action_bound, action_bound).requires_grad_(True)
         a_opt = a_var.detach()
     with torch.no_grad():
         return torch.minimum(best_d, (step_fn(zc, a_opt) - zp).norm(dim=-1))
@@ -54,6 +57,7 @@ def reversibility_margin(
     act_dim: int | None = None,
     num_samples: int = 16,
     opt_steps: int = 2,
+    action_bound: float = 1.0,
 ) -> torch.Tensor:
     """Minimum return distance back to z_prev via grid or O(A) continuous shooting."""
     lead, d = z_cur.shape[:-1], z_cur.size(-1)
@@ -61,7 +65,9 @@ def reversibility_margin(
     if cand_actions is None:
         if act_dim is None:
             raise ValueError("act_dim is required when cand_actions is None")
-        return _shoot_reversibility(step_fn, zp, zc, act_dim, num_samples, opt_steps).view(lead)
+        return _shoot_reversibility(
+            step_fn, zp, zc, act_dim, num_samples, opt_steps, action_bound=action_bound
+        ).view(lead)
     n, m = zc.size(0), cand_actions.size(0)
     with torch.no_grad():
         z_back = step_fn(zc.repeat_interleave(m, dim=0), cand_actions.repeat(n, 1)).view(n, m, d)
@@ -84,3 +90,28 @@ def update_conformal_tau(
 ) -> float:
     """Gibbs & Candes Adaptive Conformal Inference (ACI) threshold update."""
     return float(tau_max + gamma * (alpha - (1.0 if violated else 0.0)))
+
+
+def hj_viability_loss(
+    sdf: ViabilitySDF,
+    step_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
+    z_t: torch.Tensor,
+    unsafe_lbl: torch.Tensor,
+    act_dim: int,
+    gamma: float = 0.95,
+    num_samples: int = 16,
+    action_bound: float = 1.0,
+) -> torch.Tensor:
+    """Hamilton-Jacobi viability Bellman loss: r(z) >= max(l_unsafe, gamma * min_a r(f(z, a)))."""
+    n, d = z_t.shape[0], z_t.shape[-1]
+    with torch.no_grad():
+        acts = (
+            torch.rand(n, num_samples, act_dim, device=z_t.device, dtype=z_t.dtype) * 2.0 - 1.0
+        ) * action_bound
+        z_next = step_fn(
+            z_t.detach().repeat_interleave(num_samples, dim=0), acts.reshape(-1, act_dim)
+        ).view(n, num_samples, d)
+        u_lbl = unsafe_lbl.to(z_t.dtype)
+        r_min = sdf.raw_sdf(z_next).min(dim=1).values.clamp(u_lbl.min(), u_lbl.max())
+        target = torch.maximum(u_lbl, gamma * r_min)
+    return torch.nn.functional.mse_loss(sdf.raw_sdf(z_t), target)

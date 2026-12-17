@@ -65,13 +65,22 @@ def graph_subgoals(
     ei, ej = cand.nonzero(as_tuple=True)
     adj = torch.full((n_tot, n_tot), float("inf"), device=bank.device)
     if ei.numel() > 0:
+        u_pts, v_pts = nodes[ei], nodes[ej]
+        edge_len = (v_pts[:, :q_dim] - u_pts[:, :q_dim]).norm(dim=-1).clamp_min(1e-3)
         ok = torch.ones(ei.numel(), dtype=torch.bool, device=bank.device)
-        alphas = (0.1, 0.2, 0.3, 0.4, 0.5, 0.6, 0.7, 0.8, 0.9) if compressed else (
-            0.15, 0.3, 0.45, 0.6, 0.75, 0.85
-        )
-        for alpha in alphas:
-            pts = (1.0 - alpha) * nodes[ei] + alpha * nodes[ej]
-            ok &= ViabilitySDF.is_safe(sdf(mask_momentum(pts, q_dim)), tau_max)
+        t_pos = torch.full((ei.numel(),), 0.1, device=bank.device, dtype=bank.dtype)
+        for _ in range(14):
+            active = ok & (t_pos < 0.999)
+            if not active.any():
+                break
+            ta = t_pos[active].unsqueeze(-1)
+            pts = (1.0 - ta) * u_pts[active] + ta * v_pts[active]
+            q_pts = mask_momentum(pts, q_dim)
+            raw_r = sdf.raw_sdf(q_pts)
+            w_pts = sdf(q_pts)
+            ok[active] = ViabilitySDF.is_safe(w_pts, tau_max)
+            step_t = (-raw_r / edge_len[active]).clamp(0.08, 0.35)
+            t_pos[active] = t_pos[active] + step_t
         adj[ei[ok], ej[ok]] = dmat[ei[ok], ej[ok]]
     if not compressed:
         for k in range(n_tr):

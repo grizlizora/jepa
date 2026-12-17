@@ -8,6 +8,7 @@ import torch
 from torch import nn
 
 from jepa_core.contracts import fp32_context
+from jepa_core.objectives.slq_capacity import slq_excitation_capacity
 from jepa_core.registry import OBJECTIVES
 
 
@@ -57,19 +58,14 @@ class SADL(nn.Module):
     """One-sided capacity bridge: gradients flow into H only, never Z (L2)."""
 
     def __init__(
-        self,
-        snr: float = 9.0,
-        ridge: float = 1e-3,
-        alpha: float = 0.5,
-        eps: float = 1e-6,
-        sketch_dim: int | None = 64,
-        num_sketches: int = 4,
-        queue_size: int = 0,
+        self, snr: float = 9.0, ridge: float = 1e-3, alpha: float = 0.5, eps: float = 1e-6,
+        sketch_dim: int | None = 64, num_sketches: int = 4, queue_size: int = 0,
+        use_slq: bool = False,
     ) -> None:
         super().__init__()
         self.snr, self.ridge, self.alpha, self.eps = snr, ridge, alpha, eps
         self.sketch_dim, self.num_sketches = sketch_dim, max(1, num_sketches)
-        self.queue_size = max(0, queue_size)
+        self.queue_size, self.use_slq = max(0, queue_size), use_slq
         self._q_h: torch.Tensor | None = None
         self._q_z: torch.Tensor | None = None
 
@@ -77,11 +73,12 @@ class SADL(nn.Module):
     def queue_len(self) -> int:
         return 0 if self._q_h is None else int(self._q_h.size(0))
 
-    def _gap_sq(self, hs: torch.Tensor, zs: torch.Tensor, ratio: torch.Tensor) -> torch.Tensor:
-        supply = torch.minimum(
-            excitation_capacity(hs, self.snr, self.eps),
-            canonical_capacity(hs, zs, self.ridge, self.snr, self.eps),
-        )
+    def _gap_sq(
+        self, hs: torch.Tensor, zs: torch.Tensor, ratio: torch.Tensor,
+        c_exc_override: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        c_exc = excitation_capacity(hs, self.snr, self.eps) if c_exc_override is None else c_exc_override  # noqa: E501
+        supply = torch.minimum(c_exc, canonical_capacity(hs, zs, self.ridge, self.snr, self.eps))
         with torch.no_grad():
             c_z = excitation_capacity(zs, self.snr, self.eps)
             demand = ratio.clamp(0.0, 1.0).pow(1.0 - self.alpha) * c_z.pow(self.alpha)
@@ -120,13 +117,14 @@ class SADL(nn.Module):
                 if self.sketch_dim is not None
                 else None
             )
+            c_slq = slq_excitation_capacity(hf_full, self.snr, eps=self.eps) if self.use_slq else None  # noqa: E501
             if eff_k is not None and hf_full.size(1) > eff_k:
                 losses = [
-                    self._gap_sq(_sketch(hf_full, eff_k), _sketch(zf_full, eff_k), ratio)
+                    self._gap_sq(_sketch(hf_full, eff_k), _sketch(zf_full, eff_k), ratio, c_slq)
                     for _ in range(self.num_sketches)
                 ]
                 out = torch.stack(losses).mean()
             else:
-                out = self._gap_sq(hf_full, _sketch(zf_full, eff_k), ratio)
+                out = self._gap_sq(hf_full, _sketch(zf_full, eff_k), ratio, c_slq)
             self._enqueue(hf, zf)
             return out

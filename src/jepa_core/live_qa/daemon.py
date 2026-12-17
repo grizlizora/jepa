@@ -1,4 +1,4 @@
-"""Unix-socket JSON-line QA daemon dispatching live commands to WorldSession & suite."""
+"""Unix-socket JSON-line QA daemon dispatching live commands to WorldSession, suite & formal."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ import socket
 from pathlib import Path
 from typing import Any
 
+from jepa_core.live_qa.formal_runner import run_formal_checks
 from jepa_core.live_qa.media_analyzer import analyze_media
 from jepa_core.live_qa.multi_world_suite import run_multi_world_suite, run_reality_gate
 from jepa_core.live_qa.world_session import WorldSession
@@ -29,50 +30,52 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
     norm = cmd.replace("_", "-")
     try:
         if norm == "start":
-            world = str(args.get("world", "two_room"))
-            seed = int(args.get("seed", 42))
-            offline = bool(args.get("offline", True))
-            dev = args.get("device", "cpu")
-            state.session = WorldSession(world=world, seed=seed, prefer_device=dev, offline=offline)
+            state.session = WorldSession(
+                world=str(args.get("world", "two_room")), seed=int(args.get("seed", 42)),
+                prefer_device=args.get("device", "cpu"), offline=bool(args.get("offline", True)),
+                integrator=str(args.get("integrator", "verlet")),
+                track_entropy=bool(args.get("track_entropy", False)),
+            )
             return {"ok": True, "cmd": cmd, "data": state.session.status()}
         if norm == "stop":
             state.should_stop = True
             return {"ok": True, "cmd": cmd, "data": {"stopped": True}}
         if norm == "suite":
-            off = bool(args.get("offline", True))
-            dev = args.get("device", "cpu")
-            res = run_multi_world_suite(offline=off, prefer_device=dev)
+            res = run_multi_world_suite(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))  # noqa: E501
             return {"ok": True, "cmd": cmd, "data": res}
         if norm == "reality-gate":
-            off = bool(args.get("offline", True))
-            dev = args.get("device", "cpu")
-            gate = run_reality_gate(offline=off, prefer_device=dev)
+            gate = run_reality_gate(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))  # noqa: E501
             return {"ok": True, "cmd": cmd, "data": gate}
+        if norm == "verify-formal":
+            checks = args.get("checks")
+            return {"ok": True, "cmd": cmd, "data": run_formal_checks([str(c) for c in checks] if checks else None)}  # noqa: E501
         if norm == "analyze-media":
             paths = [str(p) for p in (args.get("paths") or [])]
-            bb = str(args.get("backbone", "auto"))
-            off = bool(args.get("offline", True))
-            dev = args.get("device", "cpu")
-            return {"ok": True, "cmd": cmd, "data": analyze_media(paths, bb, off, dev)}
+            res_m = analyze_media(
+                paths, str(args.get("backbone", "auto")), bool(args.get("offline", True)),
+                args.get("device", "cpu"), audio_path=args.get("audio_path"),
+                extract_video_audio=bool(args.get("extract_video_audio", False)),
+                text_command=args.get("text_command"),
+            )
+            return {"ok": True, "cmd": cmd, "data": res_m}
         if state.session is None:
             return {"ok": False, "cmd": cmd, "error": "SESSION_NOT_STARTED"}
         sess = state.session
         if norm == "status":
             return {"ok": True, "cmd": cmd, "data": sess.status()}
         if norm == "plan-step":
-            gxy = [float(v) for v in args.get("goal_xy", args.get("goalXy", [0.40, 0.40]))]
+            f_opt = lambda k: [float(v) for v in args[k]] if args.get(k) is not None else None  # noqa: E731, E501
+            gxy = f_opt("goal_xy") or f_opt("goalXy")
             yaw = float(args.get("goal_yaw", args.get("goalYaw", 0.65)))
-            steps = int(args.get("steps", 5))
-            return {"ok": True, "cmd": cmd, "data": sess.plan_step(gxy, goal_yaw=yaw, steps=steps)}
+            res_p = sess.plan_step(gxy, yaw, int(args.get("steps", 5)), f_opt("goal_xyz"), f_opt("goal_q"))  # noqa: E501
+            return {"ok": True, "cmd": cmd, "data": res_p}
         if norm == "raw-action":
             raw = args.get("action", [1.0, 0.0])
             act = [float(v) for v in (json.loads(raw) if isinstance(raw, str) else raw)]
             return {"ok": True, "cmd": cmd, "data": sess.raw_action(act)}
         if norm == "fault":
-            act_f = str(args.get("action", "apply"))
             fid = args.get("id")
-            f_arg = None if fid is None else str(fid)
-            return {"ok": True, "cmd": cmd, "data": sess.fault(act_f, f_arg)}
+            return {"ok": True, "cmd": cmd, "data": sess.fault(str(args.get("action", "apply")), None if fid is None else str(fid))}  # noqa: E501
         if norm == "snapshot":
             return {"ok": True, "cmd": cmd, "data": sess.snapshot()}
         if norm == "rollback":

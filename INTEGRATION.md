@@ -177,7 +177,7 @@ Any MCP-compatible client (**Claude Desktop, Claude Code, Cursor, Antigravity, W
 }
 ```
 
-It auto-spawns `jepa_core.live_qa.daemon` over a Unix socket and exposes all 10 JEPA tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`), verified by `node --experimental-strip-types --test mcp/test/mcp-server.test.ts`. Run `uv sync --extra vision` if you want `jepa_analyze_media` to use `facebook/dinov2-small` (`Apache-2.0`) on real photos/videos (otherwise it works offline via `VisualConvEncoder`).
+It auto-spawns `jepa_core.live_qa.daemon` over a Unix socket and exposes all **11 JEPA `v0.4.0` tools** (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_verify_formal`, `jepa_stop`), verified by `node --experimental-strip-types --test mcp/test/mcp-server.test.ts`. See [mcp/AGENT_HELM_SCENARIOS.md](mcp/AGENT_HELM_SCENARIOS.md) for interactive Agent-at-the-Helm missions (including `arm_7dof` with `integrator="tao"` + `track_entropy=true`, multimodal `audio_path`/`text_command`, and live Z3/SymPy/Quint `jepa_verify_formal`). Run `uv sync --extra vision` if you want `jepa_analyze_media` to use `facebook/dinov2-small` (`Apache-2.0`) on real photos/videos (otherwise it works offline via `VisualConvEncoder`).
 
 ### Option B — Direct Unix-Socket JSON-Line RPC (Custom Python Agents)
 
@@ -202,18 +202,18 @@ def jepa_rpc(sock_path: str, cmd: str, args: dict | None = None) -> dict:
             return json.loads(rf.readline())
 
 
-# 1. Start a live world ("two_room" | "cube3d" | "visual" | "swm_two_room")
-jepa_rpc("/tmp/jepa_qa.sock", "start", {"world": "cube3d", "seed": 42})
+# 1. Start a live world ("two_room" | "cube3d" | "visual" | "swm_two_room" | "arm_7dof")
+jepa_rpc("/tmp/jepa_qa.sock", "start", {"world": "arm_7dof", "seed": 42, "integrator": "tao", "track_entropy": True})
 
 # 2. High-level goal planned through the neural ViabilitySDF shield
-res = jepa_rpc("/tmp/jepa_qa.sock", "plan-step", {"goal_xy": [0.45, 0.35], "goal_yaw": 0.65, "steps": 5})
+res = jepa_rpc("/tmp/jepa_qa.sock", "plan-step", {"goal_q": [0.3, -0.2, 0.15, -0.3, 0.1, 0.15, 0.0], "steps": 4})
 
-# 3. Test adversarial raw action against the pure neural shield
-adv = jepa_rpc("/tmp/jepa_qa.sock", "raw-action", {"action": [0.0, -1.0, 0.85]})
+# 3. Run machine-checked formal certificates (Z3, SymPy, Quint + ITF replay)
+formal = jepa_rpc("/tmp/jepa_qa.sock", "verify-formal", {"checks": ["z3", "sympy", "quint"]})
 
 # 4. Inject a physics fault ("FRICTION_SHIFT" | "OCCLUSION" | "IMPULSE_NOISE" | "DOOR_SHIFT")
 jepa_rpc("/tmp/jepa_qa.sock", "fault", {"action": "apply", "id": "FRICTION_SHIFT"})
 jepa_rpc("/tmp/jepa_qa.sock", "stop")
 ```
 
-Supported commands: `start`, `status`, `plan-step`, `raw-action`, `fault`, `snapshot`, `rollback`, `suite`, `reality-gate`, `stop`.
+Supported commands: `start`, `status`, `plan-step`, `raw-action`, `fault`, `snapshot`, `rollback`, `suite`, `reality-gate`, `analyze-media`, `verify-formal`, `stop`.

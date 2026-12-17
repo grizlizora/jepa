@@ -114,3 +114,13 @@ def load_media_frames(paths: list[str], dev: torch.device) -> tuple[torch.Tensor
     """Backward-compatible wrapper returning (seq_64, orig_hw)."""
     seq_64, orig_hw, _, _, _ = load_media_frames_meta(paths, dev)
     return seq_64, orig_hw
+
+
+def load_media_audio(
+    audio_path: str, num_frames: int, dev: torch.device, n_mels: int = 32
+) -> torch.Tensor:
+    """Decode local WAV/MP4 audio into frame-aligned log-Mel features [1, T, n_mels]."""
+    from jepa_core.live_qa.audio_features import frame_aligned_log_mel, load_audio_waveform
+
+    wav = load_audio_waveform(audio_path).to(dev)
+    return frame_aligned_log_mel(wav, num_frames=num_frames, n_mels=n_mels)

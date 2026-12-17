@@ -15,7 +15,7 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible trajectories.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical validity boundary, leading to wall collisions, boundary violations, or 3D tipping.
 
-Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`58` `.py` files, `<= 135L` per source file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `433` lines).
+Instead of patching these symptoms with larger datasets or heuristic regularizers, **Hybrid JEPA Core** replaces the underlying axioms directly in PyTorch (`72` `.py` files, `<= 135L` per `src/jepa_core/` file) plus a zero-dependency TypeScript `stdio` MCP server (`4` `.ts` files, `444` lines, `11` tools) and machine-checked **Z3 / SymPy / Quint** formal certificates.
 
 ---
 
@@ -23,32 +23,32 @@ Instead of patching these symptoms with larger datasets or heuristic regularizer
 
 | Axis | Conventional Market JEPA | Hybrid JEPA Core (This Repository) |
 | :--- | :--- | :--- |
-| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **`SIGReg` + Gradient-Isolated $O(D)$ Sketched `SADL`:** enforces isotropic Gaussian statistics on `z` while penalizing collapsed backbone `h` linearly in `D` (`sketch_dim=64`, tested at `D=4096`) |
-| **2. Latent Structure** | Monolithic flat latent vector | **Orthogonal `q/p` Separation + `Port-Hamiltonian Symplectic`:** `V_int(q) - q^T F(a)` with passive dissipation `exp(-gamma(q,p)*dt)` (`gamma >= 0`) and multi-step rollout consistency |
-| **3. Uncertain Futures** | Single-point MSE regression (averages branches) | **`ConditionalFlowField` (`CFM`):** captures bimodal/multimodal trajectories without averaging incompatible paths |
-| **4. Manifold Validity** | Blind latent planning (no physical barrier) | **Self-Supervised 4D `State-SDF` + Conformal `tau_max` + `Fail-Closed Shield`:** learns hazard boundaries *without* oracle safety labels via anomaly signals + directional Eikonal regularization |
-| **5. Inference Adaptation** | Static frozen weights on distribution shift | **`CoW Fast Weights` (Point-A/B Rollback):** guarded local adaptation on high prediction error (`FRICTION_SHIFT`, `OCCLUSION`) with `base_sha256` immutability |
-| **6. Long-Horizon Control** | Greedy short-horizon MPC/CEM | **`ExAbs` Latent Subgoal Graph + Iterative Shield:** builds execution-aware subgoal graphs for 65-step maze navigation (`TwoRoom`) |
-| **7. 3D Rotations** | Euler angles / unconstrained vectors | **3D `SO(3)` Simulator & Euclidean Latent:** exact `SO(3)` unit quaternions (`exp(0.5 * rotvec)`) & geodesic angle metrics in the 3D physics world, paired with a compact Euclidean $\mathbb{R}^{16}$ phase-space predictor |
+| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **Gauss–Hermite `SIGReg` + Kinetic Whitening + $O(D)$ Sketched/`SLQ` `SADL`:** exact Gauss–Hermite Epps–Pulley + Gibbs kinetic whitening $\tilde{p} = M^{-1/2}(q)p$ and gradient-isolated `SADL` (multi-sketch JL & matrix-free `SLQ`) |
+| **2. Latent Structure** | Monolithic flat latent vector | **Orthogonal `q/p` + `Tao 4d` + `GENERIC Entropy s`:** state-dependent `V_int(q) - g(q)^T F(a)` with full SPD $M^{-1}(q)$, explicit Tao (2016) 4d symplecticity, passive damping, and GENERIC 1st/2nd law entropy coordinate `s` |
+| **3. Uncertain Futures** | Single-point MSE regression (averages branches) | **`ConditionalFlowField` (`CFM`):** captures bimodal/multimodal trajectories and multi-step stochastic trajectory trees (`rollout_branches`) without averaging incompatible paths |
+| **4. Manifold Validity** | Blind latent planning (no physical barrier) | **Self-Supervised `State-SDF` + Unbiased Eikonal U-Stat + `HJ-Viability` + ACI `Shield`:** learns hazard boundaries *without* oracle safety labels via MAD + reversibility + unbiased 3-split Eikonal + Bellman HJ backup |
+| **5. Inference Adaptation** | Static frozen weights on distribution shift | **`CoWFastLinear` (Null-Space + Point-A/B Rollback):** anchor null-space projected low-rank fast adaptation (`FRICTION_SHIFT`, `OCCLUSION`, 7-DoF mid-lift) with Quint-verified `base_sha256` immutability |
+| **6. Long-Horizon Control** | Greedy short-horizon MPC/CEM | **`ExAbs` Landmark Subgoal Graph + Iterative Shield:** adaptive Eikonal sphere-tracing + $O(K^2)$ landmark graph for 65-step maze navigation (`TwoRoom`) and $O(A)$ CEM for `arm_7dof` |
+| **7. 3D & 7-DoF Physics** | Euler angles / unconstrained vectors | **3D `SO(3)` Simulator & 7-DoF Coupled Arm:** exact `SO(3)` quaternions (`Cube3DPushWorld`) plus 7-link differentiable manipulator (`Arm7DoFGraspWorld`) with full Euler–Lagrange Coriolis & Hunt–Crossley grasp |
 
 ---
 
 ## 3. Mathematical & Logical Foundations
 
-### A. Anti-Collapse Without Teacher-Student Heuristics (`SIGReg + Sketched SADL`)
-- `SIGReg` matches projected latent slices of `z` to an isotropic Gaussian prior, removing `EMA` / `stop-gradient` teacher-student asymmetry.
-- `SADL` (*Supply and Demand Loss*) is gradient-isolated so it explicitly prevents backbone `h` collapse even when `z` is artificially Gaussianized, and uses **Johnson–Lindenstrauss random-projection sketching** (`sketch_dim=64`) when `D > 64` to reduce complexity from $O(D^3)$ to **$O(B \cdot D \cdot k + k^3)$** (verified up to `D = 4096`).
+### A. Anti-Collapse Without Teacher-Student Heuristics (`SIGReg + Sketched/SLQ SADL`)
+- `SIGReg` uses exact **Gauss–Hermite quadrature** (no `3.0` cutoff) with optional **Gibbs kinetic whitening** (`kinetic_whitened_sigreg` on $\tilde{p} = M^{-1/2}(q)p$), removing `EMA` / `stop-gradient` teacher-student asymmetry.
+- `SADL` (*Supply and Demand Loss*) is gradient-isolated so it explicitly prevents backbone `h` collapse even when `z` is artificially Gaussianized, supporting both multi-sketch Johnson–Lindenstrauss projections (`sketch_dim=64`, `num_sketches=4`, FIFO `queue_size`) and matrix-free **Stochastic Lanczos Quadrature (`SLQ`)** (`use_slq=True`) in $O(NDm)$ time (verified up to `D = 4096`).
 
-### B. Control-Affine Port-Hamiltonian Dynamics ($\dot{q} = M^{-1}(q)p$, Passive Dissipation)
-- Instead of unconstrained MLP step transitions `z_{t+1} = z_t + MLP(z_t, a_t)`, the predictor separates generalized coordinates `q` and momenta `p`, combining a control-affine Hamiltonian potential `V_int(q) - q^T F(a)` with a **passive Port-Hamiltonian Strang-splitting dissipation step** `p <- exp(-gamma(q, p) * dt) * p` (`gamma >= 0` via `DissipationNet`).
-- This models real-world friction and inelastic contacts passively (zero energy blow-up) while preserving phase-space structure across long horizons (`20–65` steps) and 3D `SO(3)` benchmark rollouts.
+### B. Control-Affine Port-Hamiltonian, Tao 4d & GENERIC Dynamics ($\dot{q} = M^{-1}(q)p$)
+- Instead of unconstrained MLP step transitions `z_{t+1} = z_t + MLP(z_t, a_t)`, the predictor separates generalized coordinates `q` and momenta `p`, combining a state-dependent control-affine Hamiltonian potential `V_int(q) - g(q)^T F(a)` (with $g(q) = q + 0.25\,\text{warp}(q)$) with either Port-Hamiltonian Strang-splitting Verlet (`integrator="verlet"`) or **explicit Tao (2016) 4d extended phase-space integration** (`integrator="tao"` with full non-diagonal SPD $M^{-1}(q) = L(q)L(q)^\top + \epsilon I$).
+- `GenericEntropyStep` lifts dynamics onto $(q, p, s) \in \mathbb{R}^{2d+1}$ so dissipated kinetic energy deposits into $\Delta s = -\Delta K / T(s) \ge 0$, conserving total unforced energy ($\Delta E \approx 0$) while certifying irreversibility in $O(1)$.
 
-### C. Self-Supervised 4D `State-SDF` & Fail-Closed Shield
-- Rather than relying on simulator `unsafe` oracle labels during training, `ViabilitySDF` discovers physical hazards **self-supervised** from trajectory discontinuities (e.g., velocity/direction reversals under constant action) and shapes the barrier using a **directional Eikonal loss** (no second-order graph bloat).
-- A split-conformal threshold `tau_max` is calibrated on clean validation trajectories (`calibrate_conformal_tau`) providing a finite-sample bound on the **False Positive Rate ($\le \alpha$)** (paired with `update_conformal_tau` ACI under distribution shift), and the iterative **Fail-Closed Shield** rejects any candidate action sequence whose rollout exceeds `tau_max`.
+### C. Self-Supervised 4D `State-SDF`, HJ-Viability & Fail-Closed Shield
+- Rather than relying on simulator `unsafe` oracle labels during training, `ViabilitySDF` discovers physical hazards **self-supervised** from trajectory discontinuities and continuous $O(A)$ `reversibility_margin`, shaped by an **unbiased 3-split central-difference Eikonal U-statistic** (scale-covariant $\epsilon$, zero 2nd-order graph bloat) and optional Hamilton–Jacobi Bellman backup (`hj_viability_loss`).
+- A split-conformal threshold `tau_max` is calibrated on clean validation trajectories (`calibrate_conformal_tau`) providing a finite-sample bound on the **False Positive Rate ($\le \alpha$)** (paired with `update_conformal_tau` ACI under distribution shift), and the iterative **Fail-Closed Shield** (`ShieldedPlanner`) with CBF/Newton projection and CVaR `ConditionalFlowField` branching rejects any candidate action sequence whose rollout exceeds `tau_max`.
 
-### D. `CoW` Fast Weights & `base_sha256` Immutability
-- When runtime physics shifts unexpectedly (e.g. `FRICTION_SHIFT` or `OCCLUSION`), `CoWFastWeights` activates a low-rank/residual fast branch with hysteresis and damped rejection, while keeping base weights cryptographically verifiable (`base_sha256` unchanged after `Point-A/B` rollback).
+### D. `CoWFastLinear` Null-Space Adaptation & `base_sha256` Immutability
+- When runtime physics shifts unexpectedly (e.g. `FRICTION_SHIFT`, `OCCLUSION`, or 7-DoF mid-lift payload change), `CoWFastLinear` activates a surprise-gated low-rank nonlinear fast branch with Zero-Churn hysteresis, **anchor null-space gradient projection** ($\Delta y_{\text{anc}} \equiv 0$), and Quint-verified `Point-A/B` rollback keeping `base_sha256` cryptographically immutable.
 
 ---
 
@@ -125,7 +125,14 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 - **FIFO Ring-Buffer Queue in `SADL` (`sadl.py`):** Added optional detached `queue_size` history buffer to expand effective batch covariance rank at small `B = 16` on `D = 4096` while preserving strict `L2` gradient isolation.
 - **Multi-step stochastic `rollout_branches` (`flow_matching.py`):** Generates `[B, M, T, D]` cascading stochastic trajectory trees over horizon `T`.
 
-> **Honest Scope Note:** These benchmarks validate the **mathematical core and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, and 3D `SO(3)` simulations (`2–7s` per ablation), plus the `jepa_analyze_media` anomaly pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
+### What Changed in `v0.4.0` (Formal Proofs, Tao 4d & GENERIC Entropy, 4 Broken Axioms, 7-DoF Arm, Multimodal Suite & 11-Tool MCP)
+- **Machine-checked formal certificates (`formal/quint/cow_point_ab.qnt`, `live_qa/formal_runner.py`, `tests/test_formal_proofs.py`):** Live **Z3 SMT** (`QF_NRA` passivity, `QF_FP` fail-closed `ViabilitySDF`, `QF_LRA`+`QF_NRA` ACI invariant, Zero-Mock `sat` mutant), **SymPy** (skew-symmetry, PSD dissipation, Gibbs kinetic whitening), and **Quint `v0.35.0`** (failing mutant meta-test + real `--out-itf` JSON trace replay 1-to-1 on live Python `CoWFastLinear`).
+- **Tao (2016) 4d extended phase-space & GENERIC entropy `s` (`tao_symplectic.py`, `generic_entropy.py`, `contracts.py`):** Explicit 4d symplectic integrator with full SPD non-diagonal `FullSPDMetricNet`, metriplectic 1st/2nd-law `GenericEntropyStep`, typed `PhaseSpaceLayout`, and `torch.compile`-safe `dt_override`.
+- **4 broken-axiom fixes & adaptive crutch removal:** Exact Gauss–Hermite `SIGReg` + `kinetic_whitened_sigreg`; matrix-free $O(NDm)$ `SLQ` (`slq_capacity.py`) in `SADL`; central-difference 3-split unbiased Eikonal U-statistic + `hj_viability_loss` + `action_bound`; Anchor Null-Space Projection in `CoWFastLinear` + 3D gate broadcasting; scale-free exponential `MassNet`; CBF/Newton `_nudge_safe`; adaptive Eikonal sphere-tracing in `exabs_graph.py`.
+- **7-DoF coupled robot arm & multimodal Video+Photo+Audio+Text (`arm_7dof_grasp.py`, `audio_features.py`, `media_multimodal.py`):** Pure-PyTorch 7-link FK, exact EE tip Jacobian, full Euler–Lagrange Coriolis, Hunt–Crossley grasp, plus zero-dependency `.wav`/`.mp4` STFT `log-Mel`, `AudioSpecEncoder`, `TextCommandEncoder`, and `MultimodalJepaFusion`.
+- **11-tool `v0.4.0` MCP + 5-Modality Market Protocol Suite (`mcp/`, `tests/test_market_protocols.py`):** Exposed `arm_7dof` (`tao` + `track_entropy`, `goal_xyz`/`goal_q`), multimodal `jepa_analyze_media`, new 11th tool `jepa_verify_formal`, `mcp/AGENT_HELM_SCENARIOS.md`, and 5 deterministic protocol-faithful tests (`IntPhys-VoE`, `CLEVR-Count-Dist`, `AV-JEPA`, `WorldPrediction-WM`, `LIBERO-4Axis`).
+
+> **Honest Scope Note:** These benchmarks validate the **mathematical core, formal invariants, and planning/safety architecture** in compact, deterministic 2D, `64×64 RGB`, 65-step maze, 3D `SO(3)`, 7-DoF arm, and procedural 5-modality protocol suites (not official external leaderboard datasets), plus the `jepa_analyze_media` pipeline on controlled media sequences. Scaling to real-world hardware robotics control requires training this core directly on the target robot's sensor/action telemetry.
 
 ---
 
@@ -134,14 +141,14 @@ Measured across a 12-case external photo/video test matrix (`256×256`, `1024×1
 Requires **Python `>= 3.10`** (`PyTorch >= 2.1.0`) and `uv` (or standard `venv`/`pip`).
 
 ```bash
-# 1. Run full test suite (41 tests: anti-collapse + 4096D queued multi-sketch SADL, Coriolis Port-Hamiltonian + J(q)^T F(a) + M_inv(q), multi-step Flow CVaR shield, 14-DoF Reversibility + ACI SDF, anchor-guarded nonlinear CoW, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
+# 1. Run full test suite (57 tests: Z3/SymPy/Quint formal proofs + ITF replay, Tao 4d & GENERIC entropy, 4 broken axioms, 7-DoF arm, held-out multimodal log-Mel, 5-modality market protocols, 4096D queued/SLQ SADL, 64x64 RGB, Landmark ExAbs TwoRoom, 3D SO(3), live_qa, media_analyzer)
 uv run pytest -v
 
-# 2. Static checks (ruff + mypy across all 58 .py files)
+# 2. Static checks (ruff + mypy across all 72 .py files)
 uv run ruff check .
 uv run mypy src recipes tests
 
-# 3. Verify stdio MCP server (Node.js >= 22.18)
+# 3. Verify stdio MCP server (Node.js >= 22.18, 11 tools)
 node --experimental-strip-types --test mcp/test/mcp-server.test.ts
 
 # 4. Reproduce 1:1 ablations
@@ -166,16 +173,17 @@ Add these 7 lines to your `mcp_config.json` (requires Node.js `>= 22.18` + local
 }
 ```
 
-Exposes 10 native MCP tools (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_stop`). For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`). Place personal photos/videos you want to test locally in `jepa/local_media/` (gitignored via `.gitignore`) and pass those paths to `jepa_analyze_media` (or verify directly in Python via `uv run python -c "from jepa_core.live_qa import analyze_media; print(analyze_media(['local_media/clip.mp4']))"`). See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
+Exposes **11 native MCP tools** (`jepa_start_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_verify_formal`, `jepa_stop`). See [mcp/AGENT_HELM_SCENARIOS.md](mcp/AGENT_HELM_SCENARIOS.md) for 4 reproducible LLM-driven missions. For real-world photo/video analysis with `DINOv2-small` (`Apache-2.0`), install the optional vision extra via `uv sync --extra vision` (otherwise `jepa_analyze_media` runs offline using the built-in `VisualConvEncoder`, with optional `audio_path`, `extract_video_audio`, and `text_command`). Place personal media locally in `jepa/local_media/` (gitignored via `.gitignore`) and pass those paths to `jepa_analyze_media`. See [INTEGRATION.md](INTEGRATION.md) for Python backbone & robotics recipes.
 
 ### Repository Structure
-- `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`)
-- `src/jepa_core/objectives/` — `SIGReg`, `SADL`, `ConditionalFlowField` (`CFM`)
-- `src/jepa_core/dynamics/` — `SymplecticPredictor`, `ViabilitySDF`, `directional_eikonal_loss`, `calibrate_conformal_tau`, `CoWFastWeights`
-- `src/jepa_core/planners/` — `IntactShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
-- `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `so3_math`, `StableWorldModelAdapter`
-- `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `multi_world_suite`, `media_analyzer`, `media_features`, `media_loader`, `daemon`) for interactive agent/tool testing
-- `recipes/` & `tests/` — 1:1 ablation runners and `41` deterministic tests
+- `formal/quint/` — Quint `v0.35.0` formal specification (`cow_point_ab.qnt`) for `CoWFastLinear` Point-A/B & anchor safety
+- `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`src/server.ts`, `src/tools.ts`, `src/daemon-client.ts`, `AGENT_HELM_SCENARIOS.md`)
+- `src/jepa_core/objectives/` — Gauss–Hermite `SIGReg` + `kinetic_whitened_sigreg`, `SADL` + `slq_capacity`, `ConditionalFlowField` (`CFM`)
+- `src/jepa_core/dynamics/` — `SymplecticPredictor` (`verlet` & `tao`), `tao_symplectic`, `generic_entropy`, `ViabilitySDF` + `viability_ops`, `CoWFastLinear` + `cow_anchor`
+- `src/jepa_core/planners/` — `ShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
+- `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `Arm7DoFGraspWorld`, `so3_math`, `StableWorldModelAdapter`
+- `src/jepa_core/live_qa/` — Unix-socket JSON-line daemon (`WorldSession`, `formal_runner`, `multi_world_suite`, `media_analyzer`, `audio_features`, `media_multimodal`, `media_features`, `media_loader`, `daemon`)
+- `recipes/` & `tests/` — 1:1 ablation runners and `57` deterministic tests (including the 5-modality market protocol suite)
 
 ---
 

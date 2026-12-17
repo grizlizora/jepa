@@ -88,8 +88,8 @@ export class JepaDaemonClient {
 
   async call(cmd: string, args: Record<string, unknown> = {}): Promise<DaemonResponse> {
     if (cmd !== 'stop') await this.ensureStarted();
-    const slow = cmd === 'reality-gate' || cmd === 'suite' || cmd === 'analyze-media';
-    const res = await this.sendRaw(cmd, args, slow ? 35_000 : 15_000);
+    const slow = cmd === 'reality-gate' || cmd === 'suite' || cmd === 'analyze-media' || cmd === 'verify-formal';
+    const res = await this.sendRaw(cmd, args, slow ? 60_000 : 20_000);
     if (cmd === 'stop') this.started = false;
     return res;
   }

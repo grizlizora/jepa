@@ -1,7 +1,11 @@
-"""Sketched Isotropic Gaussian Regularization (SIGReg) in FP32."""
+"""Gauss-Hermite Sketched Isotropic Gaussian Regularization (SIGReg) & Kinetic Whitening."""
 
 from __future__ import annotations
 
+import math
+from collections.abc import Callable
+
+import numpy as np
 import torch
 from torch import nn
 
@@ -11,19 +15,21 @@ from jepa_core.registry import OBJECTIVES
 
 @OBJECTIVES.register("sigreg")
 class SIGReg(nn.Module):
-    """Epps-Pulley 1D marginal Gaussianity test along random unit projections."""
+    """Epps-Pulley 1D marginal Gaussianity test via exact Gauss-Hermite quadrature (no 3.0 cut)."""
 
     def __init__(self, knots: int = 17, num_proj: int = 256) -> None:
         super().__init__()
         self.num_proj = num_proj
-        t = torch.linspace(0.0, 3.0, knots, dtype=torch.float32)
-        dt = 3.0 / max(knots - 1, 1)
-        w = torch.full((knots,), 2.0 * dt, dtype=torch.float32)
-        w[[0, -1]] = dt
+        nodes_np, weights_np = np.polynomial.hermite.hermgauss(knots)
+        t = torch.tensor(nodes_np * math.sqrt(2.0), dtype=torch.float32)
+        w = torch.tensor(weights_np * math.sqrt(2.0), dtype=torch.float32)
         phi = torch.exp(-0.5 * t.square())
         self.register_buffer("t", t)
         self.register_buffer("phi", phi)
-        self.register_buffer("weights", w * phi)
+        self.register_buffer("weights", w)
+        self.t: torch.Tensor
+        self.phi: torch.Tensor
+        self.weights: torch.Tensor
 
     def forward(self, z: torch.Tensor) -> torch.Tensor:
         with fp32_context(z.device):
@@ -36,3 +42,21 @@ class SIGReg(nn.Module):
             ecf_imag = angles.sin().mean(dim=0)
             err = (ecf_real - self.phi).square() + ecf_imag.square()
             return (err @ self.weights).mean() * x.size(0)
+
+
+def kinetic_whitened_sigreg(
+    sigreg: SIGReg,
+    q: torch.Tensor,
+    p: torch.Tensor,
+    inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
+) -> torch.Tensor:
+    """Apply SIGReg to Gibbs-whitened momentum p_tilde = M^{-1/2}(q) p (N(0, I) under any V(q))."""
+    m_inv = inv_mass_fn(q)
+    if m_inv.ndim == p.ndim + 1:
+        eigvals, eigvecs = torch.linalg.eigh(m_inv.float())
+        sqrt_l = eigvals.clamp_min(1e-8).sqrt()
+        proj = torch.einsum("...ji,...j->...i", eigvecs, p.float())
+        p_tilde = torch.einsum("...ij,...j->...i", eigvecs, sqrt_l * proj).to(p.dtype)
+    else:
+        p_tilde = m_inv.clamp_min(1e-8).sqrt() * p
+    return sigreg(p_tilde)

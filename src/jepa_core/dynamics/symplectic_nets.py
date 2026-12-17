@@ -8,7 +8,7 @@ from torch import nn
 
 
 class MassNet(nn.Module):
-    """Positive diagonal inverse mass M_inv(q) = 0.2 + softplus(fc(q)) > 0."""
+    """Scale-free positive diagonal inverse mass M_inv(q) = exp(clamp(fc(q), -4, 4)) > 0."""
 
     def __init__(self, q_dim: int, hidden_dim: int = 32) -> None:
         super().__init__()
@@ -17,10 +17,10 @@ class MassNet(nn.Module):
             self.fc1 = nn.Linear(q_dim, hidden_dim)
             self.fc2 = nn.Linear(hidden_dim, q_dim)
             nn.init.normal_(self.fc2.weight, std=0.01)
-            nn.init.constant_(self.fc2.bias, 0.203)
+            nn.init.zeros_(self.fc2.bias)
 
     def forward(self, q: torch.Tensor) -> torch.Tensor:
-        return 0.2 + F.softplus(self.fc2(F.silu(self.fc1(q))))
+        return torch.exp(self.fc2(F.silu(self.fc1(q))).clamp(-4.0, 4.0))
 
 
 class DissipationNet(nn.Module):
@@ -90,3 +90,45 @@ class PotentialNet(nn.Module):
 
     def forward(self, q: torch.Tensor, a: torch.Tensor) -> torch.Tensor:
         return self.v_int(q).squeeze(-1) - (self._state_map(q) * self.force(a)).sum(dim=-1)
+
+
+def verlet_grad_h_q(
+    pot: PotentialNet, mass: MassNet | None, q: torch.Tensor, p: torch.Tensor, a: torch.Tensor
+) -> torch.Tensor:
+    """Partial derivative dH/dq = d/dq [0.5 * sum(M_inv(q)*p^2) + V(q, a)]."""
+    need_graph = torch.is_grad_enabled()
+    with torch.enable_grad():
+        q_req = q if q.requires_grad else q.detach().requires_grad_(True)
+        h_val = pot(q_req, a).sum()
+        if mass is not None:
+            h_val = h_val + 0.5 * (mass(q_req) * p.square()).sum()
+        grad = torch.autograd.grad(h_val, q_req, create_graph=need_graph)[0]
+    return grad if need_graph else grad.detach()
+
+
+def verlet_coriolis_half(
+    pot: PotentialNet, mass: MassNet | None, q: torch.Tensor, p: torch.Tensor,
+    a: torch.Tensor, sub_dt: float,
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """2-iteration symmetric midpoint p_half and reused M_inv(q) on shared q graph."""
+    need_graph = torch.is_grad_enabled()
+    with torch.enable_grad():
+        q_req = q if q.requires_grad else q.detach().requires_grad_(True)
+        v_sum = pot(q_req, a).sum()
+        m_q = mass(q_req) if mass is not None else None
+        if m_q is None:
+            g0 = torch.autograd.grad(v_sum, q_req, create_graph=need_graph)[0]
+            p_half, m_out = p - 0.5 * sub_dt * g0, torch.ones_like(q)
+        else:
+            p2 = p.detach().square()
+            g0 = torch.autograd.grad(
+                v_sum + 0.5 * (m_q * p2).sum(), q_req, create_graph=need_graph, retain_graph=True
+            )[0]
+            p_half = p - 0.5 * sub_dt * g0
+            dp2 = (0.5 * (p + p_half)).detach().square() - p2
+            dg = torch.autograd.grad(
+                0.5 * (m_q * dp2).sum(), q_req, create_graph=need_graph, retain_graph=need_graph
+            )[0]
+            p_half = p - 0.5 * sub_dt * (g0 + dg)
+            m_out = m_q if need_graph else m_q.detach()
+    return (p_half if need_graph else p_half.detach()), m_out

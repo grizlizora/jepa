@@ -22,6 +22,42 @@ class StateBundle:
 
 
 @dataclass(frozen=True)
+class PhaseSpaceLayout:
+    """Typed layout for packed phase-space tensors (q, p [, x, y] [, s])."""
+
+    q_dim: int
+    has_tao: bool = False
+    has_entropy: bool = False
+
+    @property
+    def total_dim(self) -> int:
+        return (4 if self.has_tao else 2) * self.q_dim + (1 if self.has_entropy else 0)
+
+    def pack(
+        self, q: torch.Tensor, p: torch.Tensor,
+        x: torch.Tensor | None = None, y: torch.Tensor | None = None,
+        s: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        parts = [q, p]
+        if self.has_tao:
+            parts.extend([q if x is None else x, p if y is None else y])
+        if self.has_entropy:
+            parts.append(torch.zeros_like(q[..., :1]) if s is None else s)
+        return torch.cat(parts, dim=-1)
+
+    def unpack(self, z: torch.Tensor) -> dict[str, torch.Tensor]:
+        d = self.q_dim
+        out: dict[str, torch.Tensor] = {"q": z[..., :d], "p": z[..., d : 2 * d]}
+        idx = 2 * d
+        if self.has_tao:
+            out["x"], out["y"] = z[..., idx : idx + d], z[..., idx + d : idx + 2 * d]
+            idx += 2 * d
+        if self.has_entropy:
+            out["s"] = z[..., idx : idx + 1]
+        return out
+
+
+@dataclass(frozen=True)
 class ToyConfig:
     """Typed hyperparameters for Hybrid JEPA & Stochastic Toy-World (K7/K16)."""
 
@@ -53,18 +89,14 @@ class ToyConfig:
     def __post_init__(self) -> None:
         if self.latent_dim % 2 != 0:
             raise ValueError(f"latent_dim must be even for (q, p) split, got {self.latent_dim}")
-        if self.knots < 3 or self.num_proj < 8:
-            raise ValueError("Invalid SIGReg quadrature parameters")
-        if self.horizon < 1 or self.k_max < 1 or self.dt <= 0.0:
-            raise ValueError("Invalid rollout horizon or symplectic step parameters")
+        if min(self.knots - 2, self.num_proj - 7, self.horizon, self.k_max) < 1 or self.dt <= 0.0:
+            raise ValueError("Invalid SIGReg or rollout parameters")
 
 
 def assert_btd(x: torch.Tensor, name: str = "tensor", dim: int | None = None) -> torch.Tensor:
     """Assert canonical [B, T, D] shape at module boundaries (K3)."""
-    if x.ndim != 3:
-        raise ValueError(f"{name} expected 3D [B, T, D], got shape {tuple(x.shape)}")
-    if dim is not None and x.size(-1) != dim:
-        raise ValueError(f"{name} expected last dim {dim}, got {x.size(-1)}")
+    if x.ndim != 3 or (dim is not None and x.size(-1) != dim):
+        raise ValueError(f"{name} expected [B, T, {dim or 'D'}], got shape {tuple(x.shape)}")
     return x
 
 
@@ -100,6 +132,4 @@ def seed_everything(seed: int) -> torch.Generator:
     torch.manual_seed(seed)
     if torch.cuda.is_available():
         torch.cuda.manual_seed_all(seed)
-    gen = torch.Generator(device="cpu")
-    gen.manual_seed(seed)
-    return gen
+    return torch.Generator(device="cpu").manual_seed(seed)

@@ -9,6 +9,7 @@ from torch import nn
 from jepa_core.dynamics import SymplecticPredictor
 from jepa_core.eval import obstacle_violation_rate, rankme, rollout_drift
 from jepa_core.models import VisualConvEncoder
+from jepa_core.objectives import ConditionalFlowField
 from jepa_core.planners import ShieldedPlanner
 from jepa_core.worlds import VisualToyWorld, stack_frames
 
@@ -37,6 +38,7 @@ def eval_visual_xray(
     traj_train: torch.Tensor,
     planner: ShieldedPlanner | None = None,
     symp: SymplecticPredictor | None = None,
+    flow: ConditionalFlowField | None = None,
 ) -> dict[str, float]:
     """Evaluate RGB obstacle violation, distractor MSE/RankMe, and 3-frame occlusion MSE."""
     probe = _fit_probe(z_train, traj_train[..., :2])
@@ -46,12 +48,17 @@ def eval_visual_xray(
     _, z_goal = enc(stack_frames(world.render(goal_s.unsqueeze(1)), k=2)[:, 0])
     hist, traj, prev_a = [s], [s], torch.zeros(12, 2, device=dev)
     for _ in range(8):
+        imgs = stack_frames(world.render(torch.stack(hist[-2:], dim=1)), k=2)[:, -1]
+        _, z_t = enc(imgs)
         if planner is not None and symp is not None:
-            imgs = stack_frames(world.render(torch.stack(hist[-2:], dim=1)), k=2)[:, -1]
-            _, z_t = enc(imgs)
-            act, _ = planner.plan(z_t, z_goal, prev_a, symp.step, num_samples=24)
+            act, _ = planner.plan(z_t, z_goal, prev_a, symp.step, num_samples=24, flow_field=flow)
         else:
-            act = ((goal_s[:, :2] - s[:, :2]) * 2.0 - s[:, 2:4] * 0.5).clamp(-1.0, 1.0)
+            cands = torch.rand(12, 24, 2, device=dev) * 2.0 - 1.0
+            zc = z_t.unsqueeze(1).expand(-1, 24, -1)
+            for _ in range(3):
+                zc = pred_step(torch.cat([zc, cands], dim=-1))
+            idx = (zc - z_goal.unsqueeze(1)).norm(dim=-1).argmin(dim=-1)
+            act = cands[torch.arange(12, device=dev), idx]
         s = world.phys.step(s, act, friction=0.8)
         prev_a = act
         hist.append(s)

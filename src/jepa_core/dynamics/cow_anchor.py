@@ -35,6 +35,20 @@ def anchor_mse(
     return float(F.mse_loss(pred_fn(anc[0]), anc[1]).item())
 
 
+def project_nullspace_grad(
+    g_b: torch.Tensor, h_anc: torch.Tensor, lam: float = 1e-6
+) -> torch.Tensor:
+    """Project fast_b gradient g_b [R, O] onto ker(H_anc) so H_anc @ delta_b == 0."""
+    hf = h_anc.detach().float()
+    gf = g_b.detach().float()
+    gram = hf @ hf.T + lam * torch.eye(hf.size(0), device=hf.device, dtype=hf.dtype)
+    coeff = torch.linalg.solve(gram, hf @ gf)
+    proj = gf - hf.T @ coeff
+    if float(proj.norm().item()) < 1e-4 * float(gf.norm().item()):
+        return torch.zeros_like(g_b)
+    return proj.to(g_b.dtype)
+
+
 class AnchorBuffer:
     """Bounded FIFO ring buffer of clean (x, target) anchor pairs."""
 

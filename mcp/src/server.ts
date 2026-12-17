@@ -28,7 +28,7 @@ async function handleRequest(client: JepaDaemonClient, msg: JsonRpcReq): Promise
     reply(id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      serverInfo: { name: 'jepa-live-qa-mcp', version: '0.2.0' },
+      serverInfo: { name: 'jepa-live-qa-mcp', version: '0.4.0' },
     });
     return;
   }

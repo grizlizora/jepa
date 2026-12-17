@@ -65,7 +65,9 @@ class ShieldedPlanner:
             a_req = ab.detach().requires_grad_(True)
             w = self.sdf(step_fn(zb, a_req))
             grad_a = torch.autograd.grad(w.sum(), a_req)[0]
-        step = 0.75 * grad_a / grad_a.norm(dim=-1, keepdim=True).clamp_min(1e-4)
+        excess = torch.relu(w - self.tau_max + 0.05)
+        denom = grad_a.square().sum(dim=-1) + 1e-4
+        step = (excess / denom).unsqueeze(-1) * grad_a
         return (ab - step).clamp(-1.0, 1.0)
 
     @torch.no_grad()

@@ -23,6 +23,7 @@ from jepa_core.live_qa.media_features import (
     loo_inliers,
 )
 from jepa_core.live_qa.media_loader import load_media_frames_meta
+from jepa_core.live_qa.media_multimodal import run_multimodal_media
 from jepa_core.models import VisualConvEncoder
 from jepa_core.objectives import SADL, SIGReg
 from jepa_core.worlds import stack_frames
@@ -34,6 +35,9 @@ def analyze_media(
     offline: bool = True,
     prefer_device: str | None = "cpu",
     seed: int = 42,
+    audio_path: str | None = None,
+    extract_video_audio: bool = False,
+    text_command: str | None = None,
 ) -> dict[str, Any]:
     """Run Hybrid JEPA on local photos/videos with native frame index preservation."""
     if backbone not in ("auto", "dinov2", "visual_conv"):
@@ -108,7 +112,7 @@ def analyze_media(
         anoms = [t + 1 for t in range(num_frames - 1) if (not inliers[t]) or w_scores[t] > tau_max]
         drift = rollout_drift(symp.rollout(z_fin[:, 0], acts), z_fin[:, 1:])
 
-    return {
+    out: dict[str, Any] = {
         "backbone_used": backbone_used, "num_frames": num_frames,
         "source_num_frames": src_n, "sampled_frame_indices": samp_idx,
         "resolution": orig_hw, "rankme_h": rankme(h_fin), "rankme_z": rankme(z_fin),
@@ -117,3 +121,6 @@ def analyze_media(
         "max_sdf_score": float(w_scores.max().item()),
         "tau_max": tau_max, "cow_surprise_peak": float(s.max().item()),
     }
+    if audio_path is not None or extract_video_audio or text_command is not None:
+        out.update(run_multimodal_media(z_fin, paths, audio_path, extract_video_audio, text_command, dev))  # noqa: E501
+    return out
