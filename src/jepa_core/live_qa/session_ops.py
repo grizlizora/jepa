@@ -32,32 +32,24 @@ class SessionBundle:
 
 
 def apply_probe(z: torch.Tensor, w: torch.Tensor) -> torch.Tensor:
-    ones = torch.ones(*z.shape[:-1], 1, device=z.device, dtype=torch.float32)
-    return torch.cat([z.float(), ones], dim=-1) @ w
+    return torch.cat([z.float(), torch.ones(*z.shape[:-1], 1, device=z.device)], dim=-1) @ w
 
-
-def step_world_phys(
-    st: torch.Tensor, act: torch.Tensor, fault_id: str | None, b: SessionBundle
-) -> torch.Tensor:
+def step_world_phys(st: torch.Tensor, act: torch.Tensor, fault_id: str | None, b: SessionBundle) -> torch.Tensor:  # noqa: E501
     """Apply world physics step with active domain fault injection."""
     cur = st.clone()
     if fault_id == "IMPULSE_NOISE":
         cur[:, -2:] = cur[:, -2:] + 0.15
     if b.arm is not None:
-        fric = 0.08 if fault_id == "FRICTION_SHIFT" else 0.8
-        mass = 1.6 if fault_id == "FRICTION_SHIFT" else 0.5
-        return b.arm.step(cur, act, friction=fric, payload_mass=mass)
+        return b.arm.step(cur, act, friction=0.08 if fault_id == "FRICTION_SHIFT" else 0.8, payload_mass=1.6 if fault_id == "FRICTION_SHIFT" else 0.5)  # noqa: E501
     if b.c3d is not None:
         return b.c3d.step(cur, act * (0.45 if fault_id == "FRICTION_SHIFT" else 1.0))
-    fric = 0.05 if fault_id == "FRICTION_SHIFT" else 0.8
     phys = b.vis.phys if b.vis is not None else b.maze
     assert phys is not None
-    nxt = phys.step(cur, act, friction=fric)
+    nxt = phys.step(cur, act, friction=0.05 if fault_id == "FRICTION_SHIFT" else 0.8)
     if fault_id == "FRICTION_SHIFT":
         nxt = nxt.clone()
         nxt[:, 2:4] = nxt[:, 2:4] + 0.35 * act.clamp(-1.0, 1.0)
     return nxt
-
 
 def is_state_unsafe(st: torch.Tensor, b: SessionBundle) -> bool:
     if b.arm is not None:
@@ -86,8 +78,7 @@ def _encode_goal(
     g2 = goal_xy if goal_xy is not None else [0.40, 0.40]
     if b.c3d is not None:
         gs = torch.zeros(1, 1, 13, device=dev)
-        gs[0, 0, :2] = torch.tensor(g2[:2], device=dev)
-        gs[0, 0, 2] = b.c3d.half
+        gs[0, 0, :2], gs[0, 0, 2] = torch.tensor(g2[:2], device=dev), b.c3d.half
         gs[0, 0, 3:7] = wr.quat_exp(torch.tensor([[0.0, 0.0, goal_yaw]], device=dev))[0]
         return b.enc(gs)[1][:, 0]
     gs = torch.zeros(1, 1, 4, device=dev)
@@ -97,36 +88,50 @@ def _encode_goal(
         return b.enc(torch.cat([imgs[:, 0], imgs[:, 1]], dim=1).unsqueeze(1))[1][:, 0]
     return b.enc(gs)[1][:, 0]
 
+def symp_step_mech(b: SessionBundle, zn: torch.Tensor, act: torch.Tensor, c_sem: torch.Tensor | None) -> torch.Tensor:  # noqa: E501
+    lat = 2 * b.symp.q_dim
+    if c_sem is not None and b.symp.sem is not None:
+        ce = c_sem.expand(zn.size(0), -1) if zn.ndim == 2 else c_sem.view(1, 1, -1).expand(zn.size(0), zn.size(1), -1)  # noqa: E501
+        return b.symp.step(torch.cat([zn, ce], dim=-1), act)[..., :lat]
+    return b.symp.step(zn, act)
 
 def select_safe_action(
-    zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float,
-    last_err: float, z_goal: torch.Tensor | None = None,
-    goal_xyz: list[float] | None = None, goal_q: list[float] | None = None,
+    zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float, last_err: float,  # noqa: E501
+    z_goal: torch.Tensor | None = None, goal_xyz: list[float] | None = None, goal_q: list[float] | None = None,  # noqa: E501
+    c_sem: torch.Tensor | None = None, tau_override: float | None = None,
 ) -> torch.Tensor:
-    """Pure latent shielded MPC (Cartesian grid for A<=3, O(A) CEM shooting for A>3)."""
-    dev = zt.device
+    """Pure latent shielded MPC scaled by action_bound & dt with lexicographic barrier fallback."""
+    dev, ab, lat, q_dim = zt.device, b.action_bound, 2 * b.symp.q_dim, b.symp.q_dim
+    tau_eff = b.tau_max if tau_override is None else tau_override
     zg = _encode_goal(b, goal_xy, goal_yaw, dev, goal_xyz, goal_q) if z_goal is None else z_goal
-    q_dim = zt.size(-1) // 2
+    horizon = max(4, min(8, int(round(0.50 / max(b.symp.dt, 0.01)))))
     if b.act_dim <= 3:
-        pts = torch.tensor([-1.0, 0.0, 1.0], device=dev)
-        axes = [pts, pts, torch.tensor([-0.6, 0.0, 0.6], device=dev)] if b.act_dim == 3 else [pts, pts]  # noqa: E501
+        pts = torch.tensor([-1.0, 0.0, 1.0], device=dev) * ab
+        axes = [pts, pts, torch.tensor([-0.6, 0.0, 0.6], device=dev) * ab] if b.act_dim == 3 else [pts, pts]  # noqa: E501
         cands = torch.stack(list(torch.meshgrid(*axes, indexing="ij")), dim=-1).reshape(-1, b.act_dim)  # noqa: E501
-        rounds = 1
-    else:
-        cands = (torch.rand(48, b.act_dim, device=dev) * 2.0 - 1.0) * b.action_bound
-        rounds = 2
-    best_a = cands[0:1]
-    for r in range(rounds):
         zn, wm = zt.expand(cands.size(0), -1), torch.full((cands.size(0),), -1e9, device=dev)
-        for _ in range(7 if b.c3d is not None else (4 if b.arm is not None else 5)):
-            zn = b.symp.step(zn, cands) + b.cow(torch.cat([zn, cands], dim=-1), surprise=last_err)
+        for _ in range(horizon):
+            zn = symp_step_mech(b, zn, cands, c_sem) + b.cow(torch.cat([zn, cands], -1), surprise=last_err)  # noqa: E501
             wm = torch.maximum(wm, b.sdf(zn))
         err = (zn[:, :q_dim] - zg[:, :q_dim]).norm(dim=-1) + 0.25 * (zn - zg).norm(dim=-1)
-        safe = ViabilitySDF.is_safe(wm, b.tau_max)
-        pick = torch.where(safe.any(), err.masked_fill(~safe, float("inf")), err + 40.0 * torch.relu(wm - b.tau_max))  # noqa: E501
-        best_a = cands[pick.argmin()].unsqueeze(0)
-        if r + 1 < rounds:
-            elite = cands[pick.topk(8, largest=False).indices]
-            std = elite.std(dim=0, unbiased=False).clamp_min(0.15)
-            cands = (elite.mean(0) + std * torch.randn_like(cands)).clamp(-b.action_bound, b.action_bound)  # noqa: E501
-    return best_a
+        safe = ViabilitySDF.is_safe(wm, tau_eff)
+        near_min = wm <= wm.min() + 0.05 * (wm.max() - wm.min()).clamp_min(1e-3)
+        pool = safe if safe.any() else near_min
+        return cands[err.masked_fill(~pool, float("inf")).argmin()].unsqueeze(0)
+    a_seq = torch.zeros(1, horizon, b.act_dim, device=dev, requires_grad=True)
+    a_opt, zt_d, zg_d = torch.optim.Adam([a_seq], lr=0.14 * ab), zt.detach(), zg.detach()
+    z_in = torch.cat([zt_d, c_sem], -1) if (c_sem is not None and b.symp.sem is not None) else zt_d
+    best_a, best_obj = torch.zeros(1, b.act_dim, device=dev), float("inf")
+    with torch.enable_grad():
+        for _ in range(12):
+            a_opt.zero_grad()
+            zr = b.symp.rollout(z_in, a_seq.clamp(-ab, ab))[..., :lat]
+            (6.0 * (zr[:, :, :q_dim] - zg_d[:, None, :q_dim]).square().mean() + 0.35 * (zr[:, :, q_dim:] - zg_d[:, None, q_dim:]).square().mean()).backward()  # noqa: E501
+            a_opt.step()
+            with torch.no_grad():
+                a_n = a_seq.clamp(-ab, ab)
+                zr_n = b.symp.rollout(z_in, a_n)[..., :lat]
+                sc = float((6.0 * (zr_n[:, :, :q_dim] - zg_d[:, None, :q_dim]).square().mean() + 0.35 * (zr_n[:, :, q_dim:] - zg_d[:, None, q_dim:]).square().mean()).item())  # noqa: E501
+                if float(b.sdf(zr_n.reshape(-1, lat)).max().item()) <= tau_eff and sc < best_obj:
+                    best_obj, best_a = sc, a_n[:, 0].clone()
+    return best_a if best_obj < float("inf") else a_seq[:, 0].detach().clamp(-ab, ab) * 0.5

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
+import { appendFileSync, mkdirSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
-import { resolve } from 'node:path';
+import { dirname, resolve } from 'node:path';
 import { JepaDaemonClient } from './daemon-client.ts';
 import { JEPA_TOOLS, mapToolCall } from './tools.ts';
 
@@ -10,6 +11,13 @@ interface JsonRpcReq {
   readonly id?: string | number | null;
   readonly method?: string;
   readonly params?: Record<string, unknown>;
+}
+
+function recordTrace(entry: Record<string, unknown>): void {
+  const tracePath = process.env['JEPA_MCP_TRACE_OUT'];
+  if (!tracePath) return;
+  mkdirSync(dirname(tracePath), { recursive: true });
+  appendFileSync(tracePath, `${JSON.stringify({ ts: new Date().toISOString(), ...entry })}\n`, 'utf8');
 }
 
 function reply(id: string | number | null, result: unknown): void {
@@ -28,7 +36,7 @@ async function handleRequest(client: JepaDaemonClient, msg: JsonRpcReq): Promise
     reply(id, {
       protocolVersion: '2024-11-05',
       capabilities: { tools: {} },
-      serverInfo: { name: 'jepa-live-qa-mcp', version: '0.4.0' },
+      serverInfo: { name: 'jepa-live-qa-mcp', version: '0.6.0' },
     });
     return;
   }
@@ -47,9 +55,11 @@ async function handleRequest(client: JepaDaemonClient, msg: JsonRpcReq): Promise
     try {
       const mapped = mapToolCall(name, rawArgs);
       const res = await client.call(mapped.cmd, mapped.args);
+      recordTrace({ method, name, args: rawArgs, ok: res.ok, isError: !res.ok });
       reply(id, { content: [{ type: 'text', text: JSON.stringify(res) }], isError: !res.ok });
     } catch (err: unknown) {
       const msgTxt = err instanceof Error ? err.message : String(err);
+      recordTrace({ method, name, args: rawArgs, ok: false, isError: true, error: msgTxt });
       reply(id, { content: [{ type: 'text', text: JSON.stringify({ ok: false, error: msgTxt }) }], isError: true });
     }
     return;

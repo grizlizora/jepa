@@ -13,10 +13,10 @@ from jepa_core.registry import OBJECTIVES
 
 
 def excitation_capacity(x: torch.Tensor, snr: float = 9.0, eps: float = 1e-6) -> torch.Tensor:
-    """Relative-excitation capacity C_exc(x) in [0, 1]."""
+    """Translation-invariant relative-excitation capacity C_exc(x) in [0, 1]."""
     c = x - x.mean(dim=0, keepdim=True)
     cov = c.T @ c / x.size(0)
-    rel = cov / x.square().mean().clamp_min(eps)
+    rel = cov / c.square().mean().clamp_min(eps)
     eye = torch.eye(x.size(1), device=x.device, dtype=x.dtype)
     logdet = torch.linalg.slogdet(eye + snr * rel)[1]
     return (logdet / (x.size(1) * math.log1p(snr))).clamp(0.0, 1.0)

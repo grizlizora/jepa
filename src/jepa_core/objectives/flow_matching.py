@@ -12,8 +12,13 @@ from jepa_core.registry import OBJECTIVES, PREDICTORS
 class ConditionalFlowField(nn.Module):
     """Velocity field v_theta(z_tau, tau, z_t, a) in latent space."""
 
-    def __init__(self, latent_dim: int, act_dim: int, hidden_dim: int = 64) -> None:
+    def __init__(
+        self, latent_dim: int, act_dim: int, hidden_dim: int = 64,
+        residual: bool = False, noise_scale: float | None = None,
+    ) -> None:
         super().__init__()
+        self.residual = residual
+        self.noise_scale = (0.3 if residual else 1.0) if noise_scale is None else noise_scale
         in_dim = latent_dim * 2 + act_dim + 1
         self.net = nn.Sequential(
             nn.Linear(in_dim, hidden_dim),
@@ -32,13 +37,28 @@ class ConditionalFlowField(nn.Module):
     def sample(
         self, z_t: torch.Tensor, a_t: torch.Tensor, steps: int = 8, z_0: torch.Tensor | None = None
     ) -> torch.Tensor:
-        """Integrate ODE from tau=0 to tau=1 using Euler steps."""
-        z = torch.randn_like(z_t) if z_0 is None else z_0.clone()
+        """Integrate ODE from tau=0 to tau=1 using true 2nd-order RK2 midpoint steps."""
+        z = (torch.randn_like(z_t) * self.noise_scale) if z_0 is None else z_0.clone()
         dt = 1.0 / steps
         for i in range(steps):
-            tau = torch.full((*z.shape[:-1], 1), (i + 0.5) * dt, device=z.device, dtype=z.dtype)
-            z = z + dt * self.forward(z, tau, z_t, a_t)
+            t0 = torch.full((*z.shape[:-1], 1), i * dt, device=z.device, dtype=z.dtype)
+            v1 = self.forward(z, t0, z_t, a_t)
+            z_mid = z + 0.5 * dt * v1
+            v2 = self.forward(z_mid, t0 + 0.5 * dt, z_t, a_t)
+            z = z + dt * v2
         return z
+
+    @torch.no_grad()
+    def sample_composite(
+        self,
+        z_t: torch.Tensor,
+        a_t: torch.Tensor,
+        z_drift: torch.Tensor,
+        steps: int = 8,
+        z_0: torch.Tensor | None = None,
+    ) -> torch.Tensor:
+        """Composite Residual-CFM sampling: deterministic drift z_drift + stochastic residual."""
+        return z_drift + self.sample(z_t, a_t, steps=steps, z_0=z_0)
 
     @torch.no_grad()
     def rollout_branches(
@@ -75,3 +95,22 @@ def cfm_loss(
     target = z_next - noise
     pred = field(z_tau, tau, z_t, a_t)
     return (pred - target).square().mean()
+
+
+@OBJECTIVES.register("residual_cfm")
+def residual_cfm_loss(
+    field: ConditionalFlowField,
+    z_t: torch.Tensor,
+    a_t: torch.Tensor,
+    z_next: torch.Tensor,
+    z_drift: torch.Tensor,
+    z_0: torch.Tensor | None = None,
+) -> torch.Tensor:
+    """Composite Residual-CFM over symplectic drift z_drift (gradients flow through z_t & drift)."""
+    z_d = 0.1 * z_drift + 0.9 * z_drift.detach()
+    r_target = z_next.detach() - z_d
+    noise = (torch.randn_like(r_target) * field.noise_scale) if z_0 is None else z_0
+    tau = torch.rand((*r_target.shape[:-1], 1), device=r_target.device, dtype=r_target.dtype)
+    r_tau = (1.0 - tau) * noise + tau * r_target
+    pred = field(r_tau, tau, z_t, a_t)
+    return (pred - (r_target - noise)).square().mean()

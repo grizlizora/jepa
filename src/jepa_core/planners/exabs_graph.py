@@ -47,7 +47,11 @@ def graph_subgoals(
         return None
     n_tot = nodes.size(0)
     raw_d = torch.cdist(q_nodes, q_nodes)
-    node_pen = 1.5 * torch.relu(w_nodes - (tau_max - 0.25))
+    wf = w_nodes.float()
+    iqr = float((torch.quantile(wf, 0.75) - torch.quantile(wf, 0.25)).clamp_min(1e-2).item())
+    pos_d = raw_d[raw_d > 0.0]
+    med_d = float(pos_d.median().clamp_min(1e-2).item()) if pos_d.numel() > 0 else 1.0
+    node_pen = (med_d / iqr) * torch.relu(w_nodes - (tau_max - 0.5 * iqr))
     dmat = raw_d + node_pen.unsqueeze(0)
     if compressed:
         d_pos = raw_d.masked_fill(raw_d <= 0.0, float("inf"))
@@ -100,7 +104,7 @@ def graph_subgoals(
         dist_g = torch.full((n_tot,), float("inf"), device=bank.device)
         dist_g[g] = 0.0
         nxt = torch.full((n_tot,), g, dtype=torch.long, device=bank.device)
-        for _ in range(48):
+        for _ in range(n_tot):
             best_c, best_j = (adj + dist_g.unsqueeze(0)).min(dim=1)
             upd = best_c < dist_g
             if not upd.any():
@@ -109,7 +113,7 @@ def graph_subgoals(
             nxt = torch.where(upd, best_j, nxt)
         u = int(d_start[i].argmin().item())
         path = [u]
-        while u != g and len(path) < 48 and dist_g[u] < 1e8:
+        while u != g and len(path) < n_tot and dist_g[u] < 1e8:
             u = int(nxt[u].item())
             path.append(u)
         if len(path) < 2:

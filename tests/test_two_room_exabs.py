@@ -1,4 +1,4 @@
-"""FIX #6: TwoRoom long-horizon (65-step) ExAbs hierarchical planning & SWM adapter tests."""
+"""TwoRoom long-horizon (65-step) ExAbs hierarchical planning & SWM adapter tests."""
 
 from __future__ import annotations
 

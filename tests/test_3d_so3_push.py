@@ -1,4 +1,4 @@
-"""FIX #7: 3D SO(3) non-commutativity, unit quaternion, and contact-push ablation tests."""
+"""3D SO(3) non-commutativity, unit quaternion, and contact-push ablation tests."""
 
 from __future__ import annotations
 

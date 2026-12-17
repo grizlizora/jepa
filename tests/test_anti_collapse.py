@@ -5,7 +5,7 @@ from __future__ import annotations
 import torch
 
 from jepa_core.eval import check_grad_isolation, rankme
-from jepa_core.objectives import SADL, SIGReg
+from jepa_core.objectives import SADL, SIGReg, excitation_capacity, slq_excitation_capacity
 
 
 def test_sigreg_and_sadl_gradient_isolation() -> None:
@@ -98,3 +98,24 @@ def test_sadl_fifo_queue_populates_and_isolates_gradients() -> None:
     l_col = sadl_col(h_col.requires_grad_(True), z_cur, d_z, d_zero)
     assert check_grad_isolation(l_iso, z_cur) and check_grad_isolation(l_col, z_cur)
     assert float(l_col.item()) > float(l_iso.item()) * 5.0
+
+
+def test_sadl_and_slq_translation_invariance_and_point_collapse() -> None:
+    torch.manual_seed(41)
+    # Uniform square around (-1 +/- 1) shifted to (10 +/- 1) must yield identical capacity
+    base = (torch.rand(64, 16) * 2.0 - 1.0) - 1.0
+    shifted = base + 11.0
+    c_base = float(excitation_capacity(base, snr=9.0).item())
+    c_shift = float(excitation_capacity(shifted, snr=9.0).item())
+    assert abs(c_base - c_shift) < 1e-5 and c_base > 0.7
+
+    torch.manual_seed(42)
+    s_base = float(slq_excitation_capacity(base, snr=9.0, num_probes=12, lanczos_steps=10).item())
+    torch.manual_seed(42)
+    s_shift = float(slq_excitation_capacity(shifted, snr=9.0, num_probes=12, lanczos_steps=10).item())  # noqa: E501
+    assert abs(s_base - s_shift) < 1e-5 and s_base > 0.7
+
+    # Exact point collapse (constant non-zero point) must return 0.0 for both exact and SLQ
+    collapsed = torch.full((64, 16), 7.5)
+    assert float(excitation_capacity(collapsed, snr=9.0).item()) == 0.0
+    assert float(slq_excitation_capacity(collapsed, snr=9.0, num_probes=8, lanczos_steps=8).item()) == 0.0  # noqa: E501

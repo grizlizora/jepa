@@ -7,8 +7,10 @@ import torch.nn as nn
 import torch.nn.functional as F
 
 
-def extract_dinov2_features(frames: torch.Tensor, offline: bool) -> torch.Tensor | None:
-    """Optionally extract L2-normalized [1, T, 384] DINOv2-small CLS features."""
+def extract_dinov2_features(
+    frames: torch.Tensor, offline: bool, return_patches: bool = False
+) -> torch.Tensor | None:
+    """Optionally extract L2-normalized DINOv2-small CLS [1,T,384] or patches [1,T,N,384]."""
     try:
         from transformers import AutoImageProcessor, AutoModel  # type: ignore[import-not-found]
 
@@ -18,8 +20,9 @@ def extract_dinov2_features(frames: torch.Tensor, offline: bool) -> torch.Tensor
         imgs = [f.clamp(0.0, 1.0).cpu() for f in frames[0]]
         inp = proc(images=imgs, return_tensors="pt", do_rescale=False)
         with torch.no_grad():
-            cls = mod(pixel_values=inp["pixel_values"].to(frames.device)).last_hidden_state[:, 0]
-        return F.normalize(cls, dim=-1).unsqueeze(0)
+            hidden = mod(pixel_values=inp["pixel_values"].to(frames.device)).last_hidden_state
+            feat = hidden[:, 1:] if return_patches else hidden[:, 0]
+        return F.normalize(feat, dim=-1).unsqueeze(0)
     except Exception:
         return None
 
@@ -40,11 +43,16 @@ class DinoTemporalNeck(nn.Module):
 def causal_innovation(
     raw_feat: torch.Tensor, z_fin: torch.Tensor, pred_err: torch.Tensor
 ) -> torch.Tensor:
-    """Combine frozen L2-feature cosine jump + scaled symplectic residual per transition."""
+    """Combine frozen L2-feature cosine jump + MAD/SNR-weighted relative symplectic residual."""
     f = F.normalize(raw_feat, dim=-1)
     cos_jump = 1.0 - (f[1:] * f[:-1]).sum(dim=-1)
-    z_scale = z_fin.std().clamp_min(0.25)
-    return cos_jump + 0.35 * (pred_err / z_scale)
+    c_mad = (cos_jump - cos_jump.median()).abs().median().clamp_min(1e-4)
+    p_mad = (pred_err - pred_err.median()).abs().median().clamp_min(1e-4)
+    c_snr = (cos_jump.max() - cos_jump.median()) / c_mad
+    p_snr = (pred_err.max() - pred_err.median()) / p_mad
+    w_p = (p_snr / (c_snr + p_snr + 1e-6)).clamp(0.05, 0.35)
+    z_rms = z_fin.norm(dim=-1).mean().clamp_min(1e-3)
+    return cos_jump + w_p * (pred_err / z_rms)
 
 
 def loo_inliers(s: torch.Tensor, k_thr: float = 3.5, weber_ratio: float = 4.0) -> torch.Tensor:

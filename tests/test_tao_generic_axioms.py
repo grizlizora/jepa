@@ -45,6 +45,20 @@ def test_tao_4d_symplecticity_reversibility_and_200_step_energy() -> None:
         max_err = max(max_err, abs(_energy(cur) - e0))
     assert max_err < 1e-2
 
+    # Direct 200-step SymplecticPredictor.rollout(..., integrator="tao") stability check
+    symp64 = SymplecticPredictor(2 * d, 2, dt=0.02, k_max=1, dissipative=False, integrator="tao").double()  # noqa: E501
+    with torch.no_grad():
+        z0_64 = torch.tensor([[0.4, -0.3, 0.3, 0.2]], dtype=torch.float64)
+        acts_200 = torch.zeros(1, 200, 2, dtype=torch.float64)
+        roll = symp64.rollout(z0_64, acts_200)
+        assert roll.shape == (1, 200, 4) and torch.isfinite(roll).all()
+        assert symp64.full_mass is not None
+        q_r, p_r = roll[0, :, :d], roll[0, :, d:]
+        k_r = 0.5 * torch.einsum("ti,tij,tj->t", p_r, symp64.full_mass(q_r), p_r)
+        v_r = symp64.potential(q_r, acts_200[0])
+        e_traj = k_r + v_r
+        assert float((e_traj - e_traj[0]).abs().max().item()) < 5e-2
+
 
 def test_generic_entropy_first_and_second_law_separation() -> None:
     torch.manual_seed(11)
@@ -59,3 +73,11 @@ def test_generic_entropy_first_and_second_law_separation() -> None:
         assert float(ds_diss.min().item()) > 1e-4
         assert float((gen.energy(zd, a0) - e0).abs().max().item()) < 1e-4
         assert float((gen.energy(zc, a0) - e0).abs().max().item()) < 1e-4
+        # Multi-step GENERIC rollout: monotonic entropy production + exact 1st Law conservation
+        cur, ds_tot = z0, 0.0
+        for _ in range(15):
+            cur, ds_k = gen.step(cur, a0, apply_dissipation=True, sub_steps=6)
+            assert float(ds_k.min().item()) >= 0.0
+            ds_tot += float(ds_k.item())
+        assert ds_tot > 1e-3
+        assert float((gen.energy(cur, a0) - e0).abs().max().item()) < 2e-3

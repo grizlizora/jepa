@@ -15,7 +15,13 @@ from jepa_core.dynamics import (
     self_supervised_sdf_loss,
 )
 from jepa_core.models import VisualConvEncoder
-from jepa_core.objectives import SADL, ConditionalFlowField, SIGReg, cfm_loss
+from jepa_core.objectives import (
+    SADL,
+    ConditionalFlowField,
+    SIGReg,
+    kinetic_whitened_sigreg,
+    residual_cfm_loss,
+)
 from jepa_core.planners import IntentActionActor, ShieldedPlanner, intact_nll_loss
 from jepa_core.worlds import VisualToyWorld
 from recipes.ablation_eval import ResStep
@@ -57,25 +63,30 @@ def run_visual_ablation(
     seed_everything(cfg.seed)
     enc = VisualConvEncoder(6, 64, cfg.latent_dim).to(dev)
     symp = SymplecticPredictor(cfg.latent_dim, 2, cfg.dt, cfg.k_max).to(dev)
-    flow = ConditionalFlowField(cfg.latent_dim, 2).to(dev)
+    flow = ConditionalFlowField(cfg.latent_dim, 2, residual=True, noise_scale=0.15).to(dev)
     sdf = ViabilitySDF(cfg.latent_dim, cfg.sdf_alpha).to(dev)
     actor = IntentActionActor(cfg.latent_dim, 2).to(dev)
     sigreg, sadl = SIGReg(cfg.knots, 128).to(dev), SADL(cfg.snr, cfg.ridge, cfg.sadl_alpha).to(dev)
+    q_dim = cfg.latent_dim // 2
     with torch.no_grad():
-        d_zero = sigreg(torch.zeros(cfg.batch_size, cfg.latent_dim, device=dev))
+        d_zero = sigreg(torch.zeros(cfg.batch_size, q_dim, device=dev))
     params = [p for m in (enc, symp, flow, sdf, actor) for p in m.parameters()]
     opt = torch.optim.Adam(params, lr=cfg.lr)
     prev_a = torch.cat([torch.zeros_like(acts[:, :1]), acts[:, :-1]], dim=1)
     for _ in range(cfg.train_steps):
         opt.zero_grad()
         h, z = enc(x_tr)
-        dz = sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1)
-        l_anti = cfg.lambda_sigreg * dz + cfg.lambda_sadl * sadl(h, z, dz, d_zero)
+        dz = kinetic_whitened_sigreg(
+            sigreg, z[..., :q_dim], z[..., q_dim:], lambda qq: symp.inv_mass(qq).detach(), symp.gauge
+        ) / z.size(1)
+        q_sphere = (z[..., :q_dim].norm(dim=-1) - 1.0).square().mean() + z[..., :q_dim].mean((0, 1)).square().mean()  # noqa: E501
+        l_anti = cfg.lambda_sigreg * dz + 0.5 * q_sphere + cfg.lambda_sadl * sadl(h, z, dz, d_zero)
+        z1_hat = symp.step(z[:, :-1], acts)
         l_symp = 5.0 * F.mse_loss(symp.rollout(z[:, 0], acts), z[:, 1:].detach())
-        l_symp = l_symp + 3.0 * F.mse_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach())
-        l_flow = 0.5 * cfm_loss(flow, z[:, :-1].detach(), acts, z[:, 1:].detach())
-        res = (symp.step(z[:, :-1].detach(), acts).detach() - z[:, 1:].detach()).square().mean(-1)
-        l_sdf = self_supervised_sdf_loss(sdf, z[:, :-1], res, eikonal_mode="directional")
+        l_symp = l_symp + 3.0 * F.mse_loss(z1_hat, z[:, 1:].detach())
+        l_flow = 0.08 * residual_cfm_loss(flow, z[:, :-1], acts, z[:, 1:], z1_hat)
+        res = (z1_hat.detach() - z[:, 1:].detach()).square().mean(-1)
+        l_sdf = self_supervised_sdf_loss(sdf, z[:, :-1], res, sigma=0.6, eikonal_mode="directional")
         l_act = cfg.lambda_intact * intact_nll_loss(
             actor, z[:, :-1].detach(), z[:, 1:].detach(), z[:, -1:].detach(), acts, prev_a
         )

@@ -34,6 +34,20 @@ def test_gauss_hermite_and_kinetic_whitened_sigreg_bimodal_double_well() -> None
     l_white = float(kinetic_whitened_sigreg(sigreg, q, p, inv_mass).item()) / n
     assert l_white < 0.05 and l_iso > l_white * 5.0
 
+    # Full SPD Cholesky branch: M_inv(q) [N, d, d] with off-diagonal coupling + U(1) gauge A(q)
+    torch.manual_seed(21)
+    q2 = torch.randn(1024, 2)
+    l_true = torch.tensor([[1.5, 0.0], [0.8, 1.2]]).expand(1024, 2, 2)
+    m_inv_spd = l_true @ l_true.transpose(-1, -2)
+    gauge = lambda qq: 0.7 * torch.stack([-qq[:, 1], qq[:, 0]], dim=-1)  # noqa: E731
+    eps = torch.randn(1024, 2)
+    # p - A(q) = L^{-T} eps so L^T (p - A(q)) = eps ~ N(0, I)
+    pi = torch.linalg.solve_triangular(l_true.transpose(-1, -2), eps.unsqueeze(-1), upper=True).squeeze(-1)  # noqa: E501
+    p2 = pi + gauge(q2)
+    l_spd = float(kinetic_whitened_sigreg(sigreg, q2, p2, lambda _: m_inv_spd, gauge).item()) / 1024
+    l_raw_p = float(sigreg(p2).item()) / 1024
+    assert l_spd < 0.05 and l_raw_p > l_spd * 3.0
+
 
 def test_slq_detects_rank64_collapse_where_64d_jl_sketch_misses() -> None:
     torch.manual_seed(23)

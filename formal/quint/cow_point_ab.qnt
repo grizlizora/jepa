@@ -1,4 +1,4 @@
-// Quint formal specification for CoWFastLinear Point-A/B Trust-Region & Anchor Guard
+// Quint formal specification for CoWFastLinear Point-A/B Trust-Region, Anchor Guard & Reanchor
 module cow_point_ab {
   pure val INIT_HASH: int = 4242
   pure val MAX_ANCHOR_ERR: int = 115
@@ -72,12 +72,25 @@ module cow_point_ab {
     last_action' = "rollback",
   }
 
+  action damped_reanchor = all {
+    base_hash' = base_hash,
+    fast_b' = 0,
+    snap_b' = snap_b,
+    snap_anc' = snap_anc,
+    snap_loss' = snap_loss,
+    anchor_err' = anchor_err,
+    last_loss' = last_loss,
+    rolled_back' = false,
+    last_action' = "damped_reanchor",
+  }
+
   action step = any {
     snapshot_point_a,
     guarded_adapt_step(fast_b + 1, last_loss - 5, anchor_err, "adapt_ok"),
     guarded_adapt_step(fast_b + 50, last_loss - 20, 500, "adapt_reject_anc"),
     guarded_adapt_step(fast_b - 10, last_loss + 30, 100, "adapt_reject_loss"),
     rollback_point_a,
+    damped_reanchor,
   }
 
   val inv_base_immutable: bool = (base_hash == INIT_HASH)

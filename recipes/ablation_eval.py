@@ -116,7 +116,7 @@ def eval_ice_adaptation(
 @torch.no_grad()
 def eval_bimodal_branching(
     world: StochasticToyWorld, enc: nn.Module, predictor: nn.Module,
-    dev: torch.device, num_samples: int = 8,
+    dev: torch.device, num_samples: int = 8, drift_pred: SymplecticPredictor | None = None,
 ) -> float:
     """Symmetric 2-sample Energy Distance between K predicted and K true stochastic draws."""
     gen = torch.Generator(device="cpu").manual_seed(7777)
@@ -129,7 +129,11 @@ def eval_bimodal_branching(
         draws.append(enc(world.step(s0, a0, friction=0.8, branch_noise=noise))[1])
     y_mat = torch.stack(draws, dim=1)
     if isinstance(predictor, ConditionalFlowField):
-        x_mat = torch.stack([predictor.sample(z0, a0, steps=8) for _ in range(num_samples)], dim=1)
+        if drift_pred is not None:
+            zd = drift_pred.step(z0, a0)
+            x_mat = torch.stack([predictor.sample_composite(z0, a0, zd, steps=8) for _ in range(num_samples)], 1)  # noqa: E501
+        else:
+            x_mat = torch.stack([predictor.sample(z0, a0, steps=8) for _ in range(num_samples)], 1)
     else:
         x_mat = predictor(torch.cat([z0, a0], dim=-1)).unsqueeze(1).expand(-1, num_samples, -1)
     d_xy = torch.cdist(x_mat, y_mat).mean(dim=(-2, -1))

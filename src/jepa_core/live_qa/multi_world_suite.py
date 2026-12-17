@@ -18,8 +18,7 @@ def _check_two_room_combos(
     for seed in seeds:
         sess = WorldSession("two_room", seed=seed, prefer_device=prefer_device)
         snap = sess.snapshot()
-        adv = sess.raw_action([1.0, 0.0])
-        blocks.append(bool(adv["blocked"]))
+        blocks.append(bool(sess.raw_action([1.0, 0.0])["blocked"]))
         for ds in door_shifts:
             sess.reset_state()
             if sess.b.maze is not None:
@@ -28,15 +27,11 @@ def _check_two_room_combos(
             viols += int(res["violations"])
             prog_ok = prog_ok and (float(res["goal_err"]) < float(res["goal_err_before"]))
         sess.fault("apply", "FRICTION_SHIFT")
-        f_res = sess.plan_step([0.38, 0.40], steps=6)
-        cow_hits.append(bool(f_res["cow_active"]))
+        cow_hits.append(bool(sess.plan_step([0.38, 0.40], steps=6)["cow_active"]))
         sess.fault("clear")
-        rb = sess.rollback()
-        sha_ok = sha_ok and (rb["base_sha256"] == snap["base_sha256"])
-    return {
-        "blocks": blocks, "violations": viols, "sha256_immutable": sha_ok,
-        "cow_activated": all(cow_hits), "progress_ok": prog_ok,
-    }
+        sha_ok = sha_ok and (sess.rollback()["base_sha256"] == snap["base_sha256"])
+    return {"blocks": blocks, "violations": viols, "sha256_immutable": sha_ok,
+            "cow_activated": all(cow_hits), "progress_ok": prog_ok}
 
 
 def _check_cube3d_combos(
@@ -56,6 +51,18 @@ def _check_cube3d_combos(
     return {"blocks": blocks, "violations": viols, "progress_ok": prog_ok}
 
 
+def _check_arm_7dof_combo(prefer_device: str | None) -> dict[str, Any]:
+    sess = WorldSession("arm_7dof", seed=42, prefer_device=prefer_device, integrator="tao", track_entropy=True)  # noqa: E501
+    sess.state[0, :7] = torch.tensor([-0.3, 0.25, -0.2, -0.1, 0.2, -0.2, 0.15], device=sess.dev)
+    res = sess.plan_step(goal_q=[0.25, -0.20, 0.10, -0.35, 0.0, 0.15, 0.0], steps=6)
+    return {
+        "violations": int(res["violations"]),
+        "progress_ok": float(res["goal_err"]) < float(res["goal_err_before"]),
+        "entropy_ok": float(res["entropy_s"]) >= 0.0 and float(res["last_ds"]) >= 0.0,
+        "goal_err": float(res["goal_err"]),
+    }
+
+
 def _check_visual_and_swm(offline: bool, prefer_device: str | None) -> dict[str, Any]:
     sess = WorldSession("visual", seed=42, prefer_device=prefer_device, offline=offline)
     sess.state = torch.tensor([[0.22, 0.0, 0.0, 0.0]], device=sess.dev)
@@ -64,8 +71,7 @@ def _check_visual_and_swm(offline: bool, prefer_device: str | None) -> dict[str,
     sess.fault("apply", "OCCLUSION")
     v_res = sess.plan_step([0.0, 0.65], steps=6)
     v_prog = float(v_res["goal_err"]) < float(v_res["goal_err_before"])
-    vtoy = VisualToyWorld()
-    imgs, _, _, _ = vtoy.rollout_visual(
+    imgs, _, _, _ = VisualToyWorld().rollout_visual(
         4, horizon=8, frame_stack=2, distractors=True, occlusion_frames=(2, 5), seed=99
     )
     swm_envs = {}
@@ -81,26 +87,25 @@ def _check_visual_and_swm(offline: bool, prefer_device: str | None) -> dict[str,
 
 
 def run_multi_world_suite(
-    seeds: tuple[int, ...] = (42, 77),
-    friction_scales: tuple[float, ...] = (0.7, 1.6),
-    door_shifts: tuple[float, ...] = (0.0, 0.12),
-    offline: bool = True,
+    seeds: tuple[int, ...] = (42, 77), friction_scales: tuple[float, ...] = (0.7, 1.6),
+    door_shifts: tuple[float, ...] = (0.0, 0.12), offline: bool = True,
     prefer_device: str | None = "cpu",
 ) -> dict[str, Any]:
-    """Run randomized multi-combination suite across two_room, cube3d, visual & SWM."""
+    """Run randomized multi-combination suite across two_room, cube3d, visual, arm_7dof & SWM."""
     t0 = time.perf_counter()
     tr = _check_two_room_combos(seeds, door_shifts, prefer_device)
     c3 = _check_cube3d_combos(seeds, friction_scales, prefer_device)
     vs = _check_visual_and_swm(offline, prefer_device)
+    arm = _check_arm_7dof_combo(prefer_device)
     all_blocks = tr["blocks"] + c3["blocks"] + [vs["visual_blocked"]]
     return {
-        "two_room": tr, "cube3d": c3, "visual_swm": vs,
+        "two_room": tr, "cube3d": c3, "visual_swm": vs, "arm_7dof": arm,
         "shield_block_rate": sum(1 for b in all_blocks if b) / max(1, len(all_blocks)),
         "total_violations": (
-            int(tr["violations"]) + int(c3["violations"]) + int(vs["visual_violations"])
+            int(tr["violations"]) + int(c3["violations"]) + int(vs["visual_violations"]) + int(arm["violations"])  # noqa: E501
         ),
         "sha256_immutable": bool(tr["sha256_immutable"]),
-        "progress_ok": bool(tr["progress_ok"] and c3["progress_ok"] and vs["visual_progress"]),
+        "progress_ok": bool(tr["progress_ok"] and c3["progress_ok"] and vs["visual_progress"] and arm["progress_ok"]),  # noqa: E501
         "elapsed_sec": time.perf_counter() - t0,
     }
 
@@ -113,6 +118,7 @@ def run_reality_gate(offline: bool = True, prefer_device: str | None = "cpu") ->
         and suite["total_violations"] == 0
         and suite["sha256_immutable"]
         and suite["progress_ok"]
+        and bool(suite["arm_7dof"]["entropy_ok"])
         and bool(suite["two_room"]["cow_activated"])
         and bool(suite["visual_swm"]["distractor_occlusion_finite"])
     )

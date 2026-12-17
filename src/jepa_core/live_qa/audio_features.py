@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import math
 import shutil
 import struct
@@ -12,9 +11,21 @@ from pathlib import Path
 
 import torch
 import torch.nn.functional as F
-from torch import nn
 
 from jepa_core.live_qa.media_loader import VIDEO_EXTS
+from jepa_core.models.multimodal_encoders import (
+    AudioSpecEncoder,
+    MultimodalJepaFusion,
+    TextCommandEncoder,
+)
+
+__all__ = [
+    "AudioSpecEncoder",
+    "MultimodalJepaFusion",
+    "TextCommandEncoder",
+    "frame_aligned_log_mel",
+    "load_audio_waveform",
+]
 
 
 def load_audio_waveform(path: str | Path, target_sr: int = 16000) -> torch.Tensor:
@@ -68,63 +79,3 @@ def frame_aligned_log_mel(
     log_mel = torch.log((_mel_filterbank(n_fft, n_mels, sr, w.device) @ spec.abs().square()).clamp_min(1e-5))  # noqa: E501
     aligned = F.interpolate(log_mel.unsqueeze(0), size=num_frames, mode="linear", align_corners=False)  # noqa: E501
     return aligned.transpose(1, 2)
-
-
-class AudioSpecEncoder(nn.Module):
-    """2-frame temporal audio log-Mel encoder returning (h_a, z_a)."""
-
-    def __init__(self, n_mels: int = 32, hidden_dim: int = 48, latent_dim: int = 12) -> None:
-        super().__init__()
-        self.net = nn.Sequential(
-            nn.Linear(n_mels * 2, hidden_dim), nn.SiLU(), nn.Linear(hidden_dim, hidden_dim), nn.SiLU()  # noqa: E501
-        )
-        self.proj = nn.Linear(hidden_dim, latent_dim)
-
-    def forward(self, mel: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
-        h = self.net(torch.cat([torch.cat([mel[:, :1], mel[:, :-1]], dim=1), mel], dim=-1))
-        return h, self.proj(h)
-
-
-class TextCommandEncoder(nn.Module):
-    """Deterministic zero-dependency hash-BoW text command encoder -> z_txt."""
-
-    def __init__(self, vocab_dim: int = 64, latent_dim: int = 12) -> None:
-        super().__init__()
-        self.vocab_dim = vocab_dim
-        self.net = nn.Sequential(nn.Linear(vocab_dim, 32), nn.SiLU(), nn.Linear(32, latent_dim))
-
-    def encode_text(self, command: str, device: torch.device) -> torch.Tensor:
-        vec = torch.zeros(1, self.vocab_dim, device=device)
-        for tok in command.lower().split():
-            idx = int(hashlib.blake2b(tok.encode(), digest_size=4).hexdigest(), 16) % self.vocab_dim
-            vec[0, idx] += 1.0
-        return self.net(vec / vec.norm().clamp_min(1.0))
-
-
-class MultimodalJepaFusion(nn.Module):
-    """Gated multimodal fusion of (z_vis, z_aud, z_txt) with cross-modal desync score."""
-
-    def __init__(self, latent_dim: int = 12) -> None:
-        super().__init__()
-        self.gate = nn.Sequential(nn.Linear(latent_dim * 3, latent_dim), nn.Sigmoid())
-        self.fuse = nn.Sequential(
-            nn.Linear(latent_dim * 3, latent_dim * 2), nn.SiLU(),
-            nn.Linear(latent_dim * 2, latent_dim),
-        )
-
-    def forward(
-        self, z_vis: torch.Tensor, z_aud: torch.Tensor, z_txt: torch.Tensor
-    ) -> torch.Tensor:
-        zt = z_txt.unsqueeze(1).expand_as(z_vis) if z_txt.ndim == 2 else z_txt
-        cat = torch.cat([z_vis, z_aud, zt], dim=-1)
-        g = self.gate(cat)
-        return g * z_vis + (1.0 - g) * z_aud + 0.25 * self.fuse(cat)
-
-    @staticmethod
-    def desync_scores(z_vis: torch.Tensor, z_aud: torch.Tensor) -> torch.Tensor:
-        """Per-step audiovisual innovation mismatch |dv_norm - da_norm| [B, T-1]."""
-        dv = (z_vis[:, 1:] - z_vis[:, :-1]).norm(dim=-1)
-        da = (z_aud[:, 1:] - z_aud[:, :-1]).norm(dim=-1)
-        dv_n = dv / dv.median(dim=-1, keepdim=True).values.clamp_min(1e-4)
-        da_n = da / da.median(dim=-1, keepdim=True).values.clamp_min(1e-4)
-        return (da_n - dv_n).abs()

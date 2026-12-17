@@ -92,7 +92,7 @@ class Arm7DoFGraspWorld:
         f_n = 120.0 * pen.pow(1.5) * (1.0 + 2.0 * (-ee_vel[:, 2]).clamp_min(0.0))
         f_t = -friction * f_n.unsqueeze(-1) * torch.tanh(ee_vel[:, :2] / 0.05)
         c_trq = (ee_jac.transpose(-1, -2) @ torch.cat([f_t, f_n.unsqueeze(-1)], -1).unsqueeze(-1)).squeeze(-1)  # noqa: E501
-        rhs = torque.clamp(-4.0, 4.0) - g_trq - coriolis + c_trq - (0.15 + 0.45 * friction) * dq
+        rhs = torque.clamp(-14.0, 14.0) - g_trq - coriolis + c_trq - (0.15 + 0.45 * friction) * dq
         return m_mat, rhs
 
     def step(
@@ -124,7 +124,7 @@ class Arm7DoFGraspWorld:
         states, acts = [s], []
         for t in range(horizon):
             noise = torch.randn(batch_size, 7, generator=gen).to(dev)
-            ou = (0.75 * ou + 0.85 * noise).clamp(-3.5, 3.5)
+            ou = (0.75 * ou + 2.2 * noise).clamp(-10.0, 10.0)
             fric = friction_fault if (fault_step is not None and t >= fault_step) else 0.8
             mass = payload_fault if (fault_step is not None and t >= fault_step) else 0.5
             s = self.step(s, ou, friction=fric, payload_mass=mass)

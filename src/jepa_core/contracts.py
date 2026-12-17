@@ -23,37 +23,43 @@ class StateBundle:
 
 @dataclass(frozen=True)
 class PhaseSpaceLayout:
-    """Typed layout for packed phase-space tensors (q, p [, x, y] [, s])."""
+    """Typed layout for packed phase-space tensors (q, p [, x, y] [, s] [, c_sem])."""
 
     q_dim: int
     has_tao: bool = False
     has_entropy: bool = False
+    sem_dim: int = 0
 
     @property
     def total_dim(self) -> int:
-        return (4 if self.has_tao else 2) * self.q_dim + (1 if self.has_entropy else 0)
+        return (4 if self.has_tao else 2) * self.q_dim + (1 if self.has_entropy else 0) + self.sem_dim  # noqa: E501
 
-    def pack(
-        self, q: torch.Tensor, p: torch.Tensor,
-        x: torch.Tensor | None = None, y: torch.Tensor | None = None,
-        s: torch.Tensor | None = None,
-    ) -> torch.Tensor:
+    def pack(self, q: torch.Tensor, p: torch.Tensor, x: torch.Tensor | None = None,
+             y: torch.Tensor | None = None, s: torch.Tensor | None = None,
+             c_sem: torch.Tensor | None = None) -> torch.Tensor:
         parts = [q, p]
         if self.has_tao:
             parts.extend([q if x is None else x, p if y is None else y])
         if self.has_entropy:
             parts.append(torch.zeros_like(q[..., :1]) if s is None else s)
+        if self.sem_dim > 0:
+            z_sem = torch.zeros(*q.shape[:-1], self.sem_dim, device=q.device, dtype=q.dtype)
+            parts.append(z_sem if c_sem is None else c_sem)
         return torch.cat(parts, dim=-1)
 
     def unpack(self, z: torch.Tensor) -> dict[str, torch.Tensor]:
-        d = self.q_dim
-        out: dict[str, torch.Tensor] = {"q": z[..., :d], "p": z[..., d : 2 * d]}
-        idx = 2 * d
+        if z.size(-1) != self.total_dim:
+            raise ValueError(f"PhaseSpaceLayout expected last dim {self.total_dim}, got {z.size(-1)}")  # noqa: E501
+        d, idx = self.q_dim, 2 * self.q_dim
+        out: dict[str, torch.Tensor] = {"q": z[..., :d], "p": z[..., d:idx]}
         if self.has_tao:
             out["x"], out["y"] = z[..., idx : idx + d], z[..., idx + d : idx + 2 * d]
             idx += 2 * d
         if self.has_entropy:
             out["s"] = z[..., idx : idx + 1]
+            idx += 1
+        if self.sem_dim > 0:
+            out["c_sem"] = z[..., idx : idx + self.sem_dim]
         return out
 
 
@@ -92,42 +98,36 @@ class ToyConfig:
         if min(self.knots - 2, self.num_proj - 7, self.horizon, self.k_max) < 1 or self.dt <= 0.0:
             raise ValueError("Invalid SIGReg or rollout parameters")
 
-
 def assert_btd(x: torch.Tensor, name: str = "tensor", dim: int | None = None) -> torch.Tensor:
-    """Assert canonical [B, T, D] shape at module boundaries (K3)."""
     if x.ndim != 3 or (dim is not None and x.size(-1) != dim):
         raise ValueError(f"{name} expected [B, T, {dim or 'D'}], got shape {tuple(x.shape)}")
     return x
 
+def assert_btnd(x: torch.Tensor, name: str = "tensor", dim: int | None = None) -> torch.Tensor:
+    if x.ndim != 4 or (dim is not None and x.size(-1) != dim):
+        raise ValueError(f"{name} expected [B, T, N, {dim or 'D'}], got shape {tuple(x.shape)}")
+    return x
 
 def check_finite(x: torch.Tensor, name: str = "tensor") -> torch.Tensor:
-    """Fail-fast on NaN/Inf (L5, GS-4)."""
     if not torch.isfinite(x).all():
         raise FloatingPointError(f"Non-finite values detected in {name}: shape={tuple(x.shape)}")
     return x
 
-
 @contextlib.contextmanager
 def fp32_context(device: torch.device) -> Iterator[None]:
-    """Disable autocast for FP32-sensitive stats/losses (L5)."""
     dev_type = device.type if device.type in ("cpu", "cuda", "mps") else "cpu"
     with torch.autocast(device_type=dev_type, enabled=False):
         yield
 
-
 def get_device(prefer: str | None = None) -> torch.device:
-    """Device-agnostic selector (CPU / MPS / CUDA, K17)."""
     if prefer is not None:
         return torch.device(prefer)
     if torch.cuda.is_available():
         return torch.device("cuda")
-    if getattr(torch.backends, "mps", None) is not None and torch.backends.mps.is_available():
-        return torch.device("mps")
-    return torch.device("cpu")
-
+    mps = getattr(torch.backends, "mps", None)
+    return torch.device("mps") if (mps is not None and mps.is_available()) else torch.device("cpu")
 
 def seed_everything(seed: int) -> torch.Generator:
-    """Deterministic seed across Python & PyTorch (L3, U7)."""
     random.seed(seed)
     torch.manual_seed(seed)
     if torch.cuda.is_available():

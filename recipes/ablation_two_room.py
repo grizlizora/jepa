@@ -14,7 +14,7 @@ from jepa_core.dynamics import (
     calibrate_conformal_tau,
     directional_eikonal_loss,
 )
-from jepa_core.objectives import SADL, SIGReg
+from jepa_core.objectives import SADL, SIGReg, kinetic_whitened_sigreg
 from jepa_core.planners import ExAbsHierarchicalPlanner, IntentActionActor, intact_nll_loss
 from jepa_core.planners.exabs_graph import mask_momentum
 from jepa_core.worlds import TwoRoomMaze
@@ -37,16 +37,22 @@ def run_two_room_ablation(
     sadl = SADL(cfg.snr, cfg.ridge, cfg.sadl_alpha).to(dev)
     traj, acts, _ = maze.rollout(cfg.batch_size, horizon=cfg.horizon, seed=1000, device=dev)
     with torch.no_grad():
-        d_zero = sigreg(torch.zeros(cfg.batch_size, cfg.latent_dim, device=dev))
+        d_zero = sigreg(torch.zeros(cfg.batch_size, q_dim, device=dev))
     opt = torch.optim.Adam([p for m in (enc, symp, actor) for p in m.parameters()], lr=cfg.lr)
     for _ in range(cfg.train_steps):
         opt.zero_grad()
         h, z = enc(traj)
         tv = traj.clone()
         tv[..., 2:] = torch.randn_like(tv[..., 2:]) * 0.5
-        dz = sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1)
-        dz_q = sigreg(z[..., :q_dim].reshape(-1, q_dim)) / z.size(1)
-        l_anti = 0.05 * dz + 0.25 * dz_q + 0.02 * sadl(h, z, dz, d_zero)
+        dz = kinetic_whitened_sigreg(
+            sigreg, z[..., :q_dim], z[..., q_dim:], symp.inv_mass, gauge_fn=symp.gauge
+        ) / z.size(1)
+        q_flat = z[..., :q_dim].reshape(-1, q_dim)
+        q_c = q_flat - q_flat.mean(dim=0, keepdim=True)
+        q_cov = (q_c.T @ q_c) / max(1, q_c.size(0))
+        q_var = F.relu(1.0 - q_flat.std(dim=0, unbiased=False)).mean()
+        q_dec = (q_cov - torch.diag(torch.diag(q_cov))).square().mean()
+        l_anti = 0.05 * dz + 0.5 * q_var + 0.5 * q_dec + 0.03 * sadl(h, z, dz, d_zero)
         l_qinv = 2.0 * F.mse_loss(z[..., :q_dim], enc(tv)[1][..., :q_dim])
         dq = z[:, 1:, :q_dim] - z[:, :-1, :q_dim]
         p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]

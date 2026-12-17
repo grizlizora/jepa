@@ -52,7 +52,7 @@ def slq_excitation_capacity(
     xf = x.reshape(-1, x.size(-1)).float()
     n, d = xf.shape
     xc = xf - xf.mean(dim=0, keepdim=True)
-    scale = xf.square().mean().clamp_min(eps)
+    scale = xc.square().mean().clamp_min(eps)
     m = min(lanczos_steps, d, n)
     est_sum = torch.zeros((), device=xf.device, dtype=xf.dtype)
     with torch.no_grad():

@@ -48,27 +48,20 @@ def _subsample_states(s: torch.Tensor, subsample: int) -> torch.Tensor:
 
 
 def directional_eikonal_loss(
-    sdf: ViabilitySDF,
-    s: torch.Tensor,
-    subsample: int = 32,
-    eps: float | None = None,
-    num_dirs: int = 9,
+    sdf: ViabilitySDF, s: torch.Tensor, subsample: int = 32,
+    eps: float | None = None, num_dirs: int = 9,
 ) -> torch.Tensor:
     """Central-difference 3-split unbiased U-statistic Eikonal loss with scale-covariant eps."""
-    flat = _subsample_states(s.detach(), subsample)
-    k = max(1, num_dirs // 3)
+    flat, k = _subsample_states(s.detach(), subsample), max(1, num_dirs // 3)
     eps_val: float | torch.Tensor = (
         1e-2 * flat.std(dim=0, unbiased=False).square().mean().sqrt().clamp_min(1e-3)
         if eps is None else eps
     )
     u = torch.randn(flat.size(0), 3 * k, flat.size(1), device=flat.device, dtype=flat.dtype)
     u = u / u.norm(dim=-1, keepdim=True).clamp_min(1e-8)
-    r_plus = sdf.raw_sdf(flat.unsqueeze(1) + eps_val * u)
-    r_minus = sdf.raw_sdf(flat.unsqueeze(1) - eps_val * u)
-    dir_sq = ((r_plus - r_minus) / (2.0 * eps_val)).square()
+    dir_sq = ((sdf.raw_sdf(flat.unsqueeze(1) + eps_val * u) - sdf.raw_sdf(flat.unsqueeze(1) - eps_val * u)) / (2.0 * eps_val)).square()  # noqa: E501
     d = flat.size(-1)
-    x_a = d * dir_sq[:, :k].mean(dim=-1)
-    x_b = d * dir_sq[:, k : 2 * k].mean(dim=-1)
+    x_a, x_b = d * dir_sq[:, :k].mean(dim=-1), d * dir_sq[:, k : 2 * k].mean(dim=-1)
     x_c = d * dir_sq[:, 2 * k :].mean(dim=-1).detach()
     return (((x_a - 1.0) * (x_b - 1.0)) / (1.0 + x_c.clamp_min(0.0).sqrt()).square()).mean()
 
@@ -99,24 +92,33 @@ def self_supervised_sdf_loss(
     sdf: ViabilitySDF,
     z_in: torch.Tensor,
     residuals: torch.Tensor,
-    sigma: float = 0.6,
+    sigma: float | None = None,
     eikonal_mode: str = "directional",
     lambda_eikonal: float = 0.1,
     mad_k: float = 2.0,
     irreversibility: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Train ViabilitySDF via MAD residuals + irreversibility score + std-scaled negatives."""
+    """Train ViabilitySDF via SNR-weighted MAD + irreversibility & local k-NN negatives."""
     flat_z = z_in.detach().reshape(-1, z_in.size(-1))
     z_r = _mad_z(residuals.detach().reshape(-1))
     if irreversibility is None:
         pos_lbl = (z_r > mad_k).float()
     else:
-        score = 0.30 * torch.tanh(z_r / mad_k) + 0.70 * torch.tanh(
-            _mad_z(irreversibility.detach().reshape(-1)) / mad_k
-        )
+        z_ir = _mad_z(irreversibility.detach().reshape(-1))
+        snr_r = z_r.std(unbiased=False) / z_r.mean().clamp_min(1e-3)
+        snr_i = z_ir.std(unbiased=False) / z_ir.mean().clamp_min(1e-3)
+        w_i = (0.55 + 0.30 * (snr_i / (snr_r + snr_i + 1e-6))).clamp(0.55, 0.85)
+        score = (1.0 - w_i) * torch.tanh(z_r / mad_k) + w_i * torch.tanh(z_ir / mad_k)
         pos_lbl = (score > 0.5).float()
-    scale = flat_z.std(dim=0, unbiased=False).clamp_min(1e-3)
-    z_neg = flat_z + sigma * scale * torch.randn_like(flat_z)
+    if sigma is None and flat_z.size(0) >= 4:
+        sub = flat_z[: min(128, flat_z.size(0))].float()
+        dm = torch.cdist(sub, sub)
+        dm.fill_diagonal_(float("inf"))
+        knn_r = dm.topk(min(3, sub.size(0) - 1), dim=-1, largest=False).values.median().clamp_min(1e-3)  # noqa: E501
+        z_neg = flat_z + (knn_r / (flat_z.size(-1) ** 0.5)).to(flat_z.dtype) * torch.randn_like(flat_z)  # noqa: E501
+    else:
+        scale = flat_z.std(dim=0, unbiased=False).clamp_min(1e-3)
+        z_neg = flat_z + (0.6 if sigma is None else sigma) * scale * torch.randn_like(flat_z)
     sdf_in = torch.cat([flat_z, z_neg], dim=0)
     bce = F.binary_cross_entropy_with_logits(
         sdf.raw_sdf(sdf_in), torch.cat([pos_lbl, torch.ones_like(z_r)], dim=0)

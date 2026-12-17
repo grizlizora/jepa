@@ -24,26 +24,28 @@ from jepa_core.live_qa.media_features import (
 )
 from jepa_core.live_qa.media_loader import load_media_frames_meta
 from jepa_core.live_qa.media_multimodal import run_multimodal_media
+from jepa_core.live_qa.symbiotic_bridge import (
+    build_physics_telemetry,
+    effective_tau,
+    encode_physics_prior,
+)
 from jepa_core.models import VisualConvEncoder
 from jepa_core.objectives import SADL, SIGReg
 from jepa_core.worlds import stack_frames
 
 
 def analyze_media(
-    paths: list[str],
-    backbone: str = "auto",
-    offline: bool = True,
-    prefer_device: str | None = "cpu",
-    seed: int = 42,
-    audio_path: str | None = None,
-    extract_video_audio: bool = False,
-    text_command: str | None = None,
+    paths: list[str], backbone: str = "auto", offline: bool = True,
+    prefer_device: str | None = "cpu", seed: int = 42, audio_path: str | None = None,
+    extract_video_audio: bool = False, text_command: str | None = None, use_slq: bool = False,
+    physics_prior: str | dict[str, Any] | None = None, align_steps: int = 16,
 ) -> dict[str, Any]:
     """Run Hybrid JEPA on local photos/videos with native frame index preservation."""
     if backbone not in ("auto", "dinov2", "visual_conv"):
         raise ValueError(f"Unsupported backbone: {backbone}")
     dev = get_device(prefer_device)
     seed_everything(seed)
+    _, resolved_prior = encode_physics_prior(physics_prior, sem_dim=8, device=dev)
     frames, orig_hw, src_n, samp_idx, frames_224 = load_media_frames_meta(paths, dev)
     num_frames = int(frames.size(1))
 
@@ -73,7 +75,7 @@ def analyze_media(
         if cow.base.bias is not None:
             cow.base.bias.zero_()
     sigreg = SIGReg(knots=17, num_proj=96).to(dev)
-    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5).to(dev)
+    sadl = SADL(snr=9.0, ridge=1e-3, alpha=0.5, use_slq=use_slq).to(dev)
     with torch.no_grad():
         d_zero = sigreg(torch.zeros(num_frames, lat, device=dev))
     acts, q_dim = torch.zeros(1, num_frames - 1, 2, device=dev), lat // 2
@@ -107,20 +109,21 @@ def analyze_media(
         sdf_opt.step()
 
     with torch.no_grad():
-        tau_max = calibrate_conformal_tau(sdf, cln, alpha=0.02)
+        tau_max = effective_tau(calibrate_conformal_tau(sdf, cln, alpha=0.02), resolved_prior)
         w_scores = sdf(z_fin[0, 1:])
         anoms = [t + 1 for t in range(num_frames - 1) if (not inliers[t]) or w_scores[t] > tau_max]
         drift = rollout_drift(symp.rollout(z_fin[:, 0], acts), z_fin[:, 1:])
-
+    max_w, surp_pk = float(w_scores.max().item()), float(s.max().item())
+    telem = build_physics_telemetry(max_w, tau_max, 0.0, 0.0, surp_pk, cow.tau_enter)
     out: dict[str, Any] = {
         "backbone_used": backbone_used, "num_frames": num_frames,
         "source_num_frames": src_n, "sampled_frame_indices": samp_idx,
         "resolution": orig_hw, "rankme_h": rankme(h_fin), "rankme_z": rankme(z_fin),
         "rollout_drift": drift, "anomaly_frames": anoms,
         "source_anomaly_frames": [samp_idx[min(i, len(samp_idx) - 1)] for i in anoms],
-        "max_sdf_score": float(w_scores.max().item()),
-        "tau_max": tau_max, "cow_surprise_peak": float(s.max().item()),
+        "max_sdf_score": max_w, "tau_max": tau_max, "cow_surprise_peak": surp_pk,
+        "resolved_prior": resolved_prior, "physics_telemetry": telem,
     }
     if audio_path is not None or extract_video_audio or text_command is not None:
-        out.update(run_multimodal_media(z_fin, paths, audio_path, extract_video_audio, text_command, dev))  # noqa: E501
+        out.update(run_multimodal_media(z_fin, paths, audio_path, extract_video_audio, text_command, dev, samp_idx, align_steps=align_steps))  # noqa: E501
     return out

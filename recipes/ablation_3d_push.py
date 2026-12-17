@@ -10,7 +10,13 @@ import torch.nn.functional as F
 
 from jepa_core import dynamics as dyn
 from jepa_core.contracts import ToyConfig, check_finite, get_device, seed_everything
-from jepa_core.objectives import SADL, ConditionalFlowField, SIGReg, cfm_loss
+from jepa_core.objectives import (
+    SADL,
+    ConditionalFlowField,
+    SIGReg,
+    cfm_loss,
+    kinetic_whitened_sigreg,
+)
 from jepa_core.worlds import Cube3DPushWorld
 from recipes.push3d_eval import ResidualEncoder3D, eval_3d_push
 
@@ -66,12 +72,14 @@ def _train_hybrid_3d(
     sadl = SADL(cfg.snr, cfg.ridge, cfg.sadl_alpha).to(dev)
     q_dim = cfg.latent_dim // 2
     with torch.no_grad():
-        d_zero = sigreg(torch.zeros(cfg.batch_size, cfg.latent_dim, device=dev))
+        d_zero = sigreg(torch.zeros(cfg.batch_size, q_dim, device=dev))
     opt = torch.optim.Adam([p for m in (enc, symp, flow) for p in m.parameters()], lr=cfg.lr)
     for _ in range(cfg.train_steps):
         opt.zero_grad()
         h, z = enc(traj)
-        dz = sigreg(z.reshape(-1, cfg.latent_dim)) / z.size(1)
+        dz = kinetic_whitened_sigreg(
+            sigreg, z[..., :q_dim], z[..., q_dim:], symp.inv_mass, gauge_fn=symp.gauge
+        ) / z.size(1)
         l_anti = 0.03 * dz + 0.015 * sadl(h, z, dz, d_zero)
         q_dot = (z[:, 1:, :q_dim] - z[:, :-1, :q_dim]) / cfg.dt
         p_vel = symp.inv_mass(z[:, :-1, :q_dim]).detach() * z[:, 1:, q_dim:]

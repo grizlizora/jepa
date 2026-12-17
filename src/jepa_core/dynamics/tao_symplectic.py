@@ -1,4 +1,4 @@
-"""Explicit Tao (2016) extended phase-space (4d) symplectic integrator with full SPD metric."""
+"""Explicit Tao (2016) 4d symplectic integrator with Full SPD metric & U(1) Gauge field."""
 
 from __future__ import annotations
 
@@ -32,9 +32,7 @@ class FullSPDMetricNet(nn.Module):
         self._eye: torch.Tensor
 
     def forward(self, q: torch.Tensor) -> torch.Tensor:
-        raw = self.fc2(F.silu(self.fc1(q)))
-        lead = q.shape[:-1]
-        d = self.q_dim
+        raw, lead, d = self.fc2(F.silu(self.fc1(q))), q.shape[:-1], self.q_dim
         l_mat = torch.zeros(*lead, d, d, device=q.device, dtype=q.dtype)
         l_mat[..., self._rows, self._cols] = raw
         diag = torch.diagonal(l_mat, dim1=-2, dim2=-1)
@@ -43,20 +41,36 @@ class FullSPDMetricNet(nn.Module):
         return l_mat @ l_mat.transpose(-1, -2) + self.eps * eye
 
 
+class GaugeConnectionNet(nn.Module):
+    """Abelian U(1) gauge vector potential A_theta(q): R^d -> R^d for minimal coupling pi=p-A(q)."""
+
+    def __init__(self, q_dim: int, hidden_dim: int = 32) -> None:
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            torch.manual_seed(0x6A09 + q_dim)
+            self.fc1 = nn.Linear(q_dim, hidden_dim)
+            self.fc2 = nn.Linear(hidden_dim, q_dim)
+            nn.init.normal_(self.fc2.weight, std=0.01)
+            nn.init.zeros_(self.fc2.bias)
+
+    def forward(self, q: torch.Tensor) -> torch.Tensor:
+        return self.fc2(torch.tanh(self.fc1(q)))
+
+
 def _mv(mat: torch.Tensor, vec: torch.Tensor) -> torch.Tensor:
     return torch.einsum("...ij,...j->...i", mat, vec)
 
 
 def _grad_h_q_nonsep(
-    q: torch.Tensor,
-    mom: torch.Tensor,
-    a: torch.Tensor,
+    q: torch.Tensor, mom: torch.Tensor, a: torch.Tensor,
     pot_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
+    gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Partial derivative d/dq [0.5 * mom^T M_inv(q) mom + V(q, a)] compatible with jacrev."""
+    """Partial derivative d/dq [0.5 * (mom - A(q))^T M_inv(q) (mom - A(q)) + V(q, a)]."""
     def _h_sum(qq: torch.Tensor) -> torch.Tensor:
-        ke = 0.5 * (mom * _mv(inv_mass_fn(qq), mom)).sum(dim=-1)
+        pi = mom - gauge_fn(qq) if gauge_fn is not None else mom
+        ke = 0.5 * (pi * _mv(inv_mass_fn(qq), pi)).sum(dim=-1)
         return (ke + pot_fn(qq, a)).sum()
 
     return torch.func.grad(_h_sum)(q)
@@ -67,9 +81,11 @@ def _phi_a(
     a: torch.Tensor, h: float,
     pot_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
+    gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    x_new = x + h * _mv(inv_mass_fn(q), y)
-    p_new = p - h * _grad_h_q_nonsep(q, y, a, pot_fn, inv_mass_fn)
+    pi_y = y - gauge_fn(q) if gauge_fn is not None else y
+    x_new = x + h * _mv(inv_mass_fn(q), pi_y)
+    p_new = p - h * _grad_h_q_nonsep(q, y, a, pot_fn, inv_mass_fn, gauge_fn)
     return q, p_new, x_new, y
 
 
@@ -78,9 +94,11 @@ def _phi_b(
     a: torch.Tensor, h: float,
     pot_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
+    gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor, torch.Tensor, torch.Tensor]:
-    q_new = q + h * _mv(inv_mass_fn(x), p)
-    y_new = y - h * _grad_h_q_nonsep(x, p, a, pot_fn, inv_mass_fn)
+    pi_p = p - gauge_fn(x) if gauge_fn is not None else p
+    q_new = q + h * _mv(inv_mass_fn(x), pi_p)
+    y_new = y - h * _grad_h_q_nonsep(x, p, a, pot_fn, inv_mass_fn, gauge_fn)
     return q_new, p, x, y_new
 
 
@@ -96,20 +114,19 @@ def _phi_c(
 
 
 def tao_step_4d(
-    z4: torch.Tensor,
-    a: torch.Tensor,
-    dt: float,
+    z4: torch.Tensor, a: torch.Tensor, dt: float,
     pot_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
     omega: float = 10.0,
+    gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> torch.Tensor:
     """Explicit symmetric 5-stage Tao (2016) splitting on extended phase space (q, p, x, y)."""
     d = z4.size(-1) // 4
     q, p, x, y = z4[..., :d], z4[..., d : 2 * d], z4[..., 2 * d : 3 * d], z4[..., 3 * d :]
     half = 0.5 * dt
-    q, p, x, y = _phi_a(q, p, x, y, a, half, pot_fn, inv_mass_fn)
-    q, p, x, y = _phi_b(q, p, x, y, a, half, pot_fn, inv_mass_fn)
+    q, p, x, y = _phi_a(q, p, x, y, a, half, pot_fn, inv_mass_fn, gauge_fn)
+    q, p, x, y = _phi_b(q, p, x, y, a, half, pot_fn, inv_mass_fn, gauge_fn)
     q, p, x, y = _phi_c(q, p, x, y, dt, omega)
-    q, p, x, y = _phi_b(q, p, x, y, a, half, pot_fn, inv_mass_fn)
-    q, p, x, y = _phi_a(q, p, x, y, a, half, pot_fn, inv_mass_fn)
+    q, p, x, y = _phi_b(q, p, x, y, a, half, pot_fn, inv_mass_fn, gauge_fn)
+    q, p, x, y = _phi_a(q, p, x, y, a, half, pot_fn, inv_mass_fn, gauge_fn)
     return torch.cat([q, p, x, y], dim=-1)

@@ -1,4 +1,4 @@
-"""FIFO Anchor Replay Buffer protecting CoWFastLinear from impulse-noise forgetting."""
+"""Diversity Anchor Replay Buffer & Tikhonov/EWC natural-gradient guard for CoWFastLinear."""
 
 from __future__ import annotations
 
@@ -36,43 +36,54 @@ def anchor_mse(
 
 
 def project_nullspace_grad(
-    g_b: torch.Tensor, h_anc: torch.Tensor, lam: float = 1e-6
+    g_b: torch.Tensor, h_anc: torch.Tensor, mu: float | None = None
 ) -> torch.Tensor:
-    """Project fast_b gradient g_b [R, O] onto ker(H_anc) so H_anc @ delta_b == 0."""
-    hf = h_anc.detach().float()
-    gf = g_b.detach().float()
-    gram = hf @ hf.T + lam * torch.eye(hf.size(0), device=hf.device, dtype=hf.dtype)
-    coeff = torch.linalg.solve(gram, hf @ gf)
-    proj = gf - hf.T @ coeff
-    if float(proj.norm().item()) < 1e-4 * float(gf.norm().item()):
-        return torch.zeros_like(g_b)
-    return proj.to(g_b.dtype)
+    """Tikhonov/EWC R x R natural-gradient solve (I_R + mu * H^T H)^-1 g_b (strictly SPD)."""
+    hf, gf = h_anc.detach().float(), g_b.detach().float()
+    n, r = hf.size(0), gf.size(0)
+    if mu is None:
+        # Smooth nullspace-to-EWC blend across n == r (exact nullspace for n < r, smooth EWC for n >= r)
+        deficit = max(0.0, float(r - n)) / max(1.0, float(r))
+        mu_eff = (0.5 / max(1, n)) + 2e5 * (deficit * deficit)
+    else:
+        mu_eff = mu
+    gram = torch.eye(r, device=hf.device, dtype=hf.dtype) + mu_eff * (hf.T @ hf)
+    return torch.linalg.solve(gram, gf).to(g_b.dtype)
 
 
 class AnchorBuffer:
-    """Bounded FIFO ring buffer of clean (x, target) anchor pairs."""
+    """Bounded diversity replay buffer evicting the closest redundant pair when over capacity."""
 
     def __init__(self, max_size: int = 16) -> None:
         self.max_size = max(1, max_size)
         self.x: torch.Tensor | None = None
         self.target: torch.Tensor | None = None
 
+    def _evict_closest(self, x: torch.Tensor, t: torch.Tensor, cap: int) -> tuple[torch.Tensor, torch.Tensor]:  # noqa: E501
+        while x.size(0) > cap:
+            dmat = torch.cdist(x.float(), x.float())
+            dmat.fill_diagonal_(float("inf"))
+            flat_idx = int(dmat.argmin().item())
+            i, j = divmod(flat_idx, x.size(0))
+            drop = min(i, j)  # evict older member of closest pair
+            keep = torch.arange(x.size(0), device=x.device) != drop
+            x, t = x[keep], t[keep]
+        return x, t
+
     def record(self, x: torch.Tensor, target: torch.Tensor, max_size: int | None = None) -> None:
         cap = max(1, max_size) if max_size is not None else self.max_size
         self.max_size = cap
         xd, td = x.detach().clone(), target.detach().clone()
         if self.x is None or self.target is None:
-            self.x, self.target = xd[-cap:], td[-cap:]
+            self.x, self.target = self._evict_closest(xd, td, cap)
             return
-        self.x = torch.cat([self.x.to(xd.device, xd.dtype), xd], dim=0)[-cap:]
-        self.target = torch.cat([self.target.to(td.device, td.dtype), td], dim=0)[-cap:]
+        cat_x = torch.cat([self.x.to(xd.device, xd.dtype), xd], dim=0)
+        cat_t = torch.cat([self.target.to(td.device, td.dtype), td], dim=0)
+        self.x, self.target = self._evict_closest(cat_x, cat_t, cap)
 
     def gather(
-        self,
-        anchor_x: torch.Tensor | None,
-        anchor_target: torch.Tensor | None,
-        device: torch.device,
-        dtype: torch.dtype,
+        self, anchor_x: torch.Tensor | None, anchor_target: torch.Tensor | None,
+        device: torch.device, dtype: torch.dtype,
     ) -> tuple[torch.Tensor, torch.Tensor] | None:
         xs, ts = [], []
         if self.x is not None and self.target is not None:
@@ -81,6 +92,4 @@ class AnchorBuffer:
         if anchor_x is not None and anchor_target is not None:
             xs.append(anchor_x.detach().to(device, dtype))
             ts.append(anchor_target.detach().to(device, dtype))
-        if not xs:
-            return None
-        return torch.cat(xs, dim=0), torch.cat(ts, dim=0)
+        return (torch.cat(xs, dim=0), torch.cat(ts, dim=0)) if xs else None

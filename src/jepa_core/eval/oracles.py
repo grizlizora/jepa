@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import torch
+import torch.nn.functional as F
 
 from jepa_core.contracts import fp32_context
 
@@ -47,3 +48,20 @@ def obstacle_violation_rate(unsafe_mask: torch.Tensor) -> float:
     """Fraction of trajectory steps violating obstacle barrier."""
     with torch.no_grad():
         return float(unsafe_mask.float().mean().item())
+
+
+def orthogonal_procrustes_align(
+    src: torch.Tensor, tgt: torch.Tensor, eps: float = 1e-8
+) -> tuple[torch.Tensor, float, float]:
+    """Closed-form orthogonal Procrustes R = argmin_{R^T R = I} ||X_c R - Y_c||_F in FP32."""
+    with fp32_context(src.device), torch.no_grad():
+        x = src.reshape(-1, src.size(-1)).float()
+        y = tgt.reshape(-1, tgt.size(-1)).float()
+        xc = x - x.mean(dim=0, keepdim=True)
+        yc = y - y.mean(dim=0, keepdim=True)
+        u, _, vh = torch.linalg.svd(xc.T @ yc, full_matrices=False)
+        r_mat = u @ vh
+        aligned = xc @ r_mat
+        rel_err = float(((aligned - yc).norm() / yc.norm().clamp_min(eps)).item())
+        mean_cos = float(F.cosine_similarity(aligned, yc, dim=-1, eps=eps).mean().item())
+        return r_mat.to(device=src.device, dtype=src.dtype), rel_err, mean_cos

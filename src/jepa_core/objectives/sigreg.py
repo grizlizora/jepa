@@ -49,14 +49,15 @@ def kinetic_whitened_sigreg(
     q: torch.Tensor,
     p: torch.Tensor,
     inv_mass_fn: Callable[[torch.Tensor], torch.Tensor],
+    gauge_fn: Callable[[torch.Tensor], torch.Tensor] | None = None,
 ) -> torch.Tensor:
-    """Apply SIGReg to Gibbs-whitened momentum p_tilde = M^{-1/2}(q) p (N(0, I) under any V(q))."""
+    """Apply SIGReg to Cholesky Gibbs-whitened momentum p_tilde = L^T (p - A(q)) ~ N(0, I)."""
+    pi = p - gauge_fn(q) if gauge_fn is not None else p
     m_inv = inv_mass_fn(q)
     if m_inv.ndim == p.ndim + 1:
-        eigvals, eigvecs = torch.linalg.eigh(m_inv.float())
-        sqrt_l = eigvals.clamp_min(1e-8).sqrt()
-        proj = torch.einsum("...ji,...j->...i", eigvecs, p.float())
-        p_tilde = torch.einsum("...ij,...j->...i", eigvecs, sqrt_l * proj).to(p.dtype)
+        eye = torch.eye(p.size(-1), device=q.device, dtype=torch.float32) * 1e-6
+        l_mat = torch.linalg.cholesky(m_inv.float() + eye)
+        p_tilde = torch.einsum("...ji,...j->...i", l_mat, pi.float()).to(p.dtype)
     else:
-        p_tilde = m_inv.clamp_min(1e-8).sqrt() * p
+        p_tilde = m_inv.clamp_min(1e-8).sqrt() * pi
     return sigreg(p_tilde)

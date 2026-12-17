@@ -52,8 +52,11 @@ def intact_nll_loss(
 class ShieldedPlanner:
     """Iterative fail-closed JEPA-Shield around INTACT actor."""
 
-    def __init__(self, actor: IntentActionActor, sdf: ViabilitySDF, tau_max: float = 0.0) -> None:
-        self.actor, self.sdf, self.tau_max = actor, sdf, tau_max
+    def __init__(
+        self, actor: IntentActionActor, sdf: ViabilitySDF, tau_max: float = 0.0,
+        action_bound: float = 1.0,
+    ) -> None:
+        self.actor, self.sdf, self.tau_max, self.action_bound = actor, sdf, tau_max, action_bound
 
     def _nudge_safe(
         self,
@@ -65,10 +68,11 @@ class ShieldedPlanner:
             a_req = ab.detach().requires_grad_(True)
             w = self.sdf(step_fn(zb, a_req))
             grad_a = torch.autograd.grad(w.sum(), a_req)[0]
-        excess = torch.relu(w - self.tau_max + 0.05)
+        disp = float(w.detach().std(unbiased=False).clamp_min(1e-2).item()) if w.numel() > 1 else 0.05  # noqa: E501
+        excess = torch.relu(w - self.tau_max + 0.1 * disp)
         denom = grad_a.square().sum(dim=-1) + 1e-4
         step = (excess / denom).unsqueeze(-1) * grad_a
-        return (ab - step).clamp(-1.0, 1.0)
+        return (ab - step).clamp(-self.action_bound, self.action_bound)
 
     @torch.no_grad()
     def plan(
@@ -79,14 +83,15 @@ class ShieldedPlanner:
     ) -> tuple[torch.Tensor, bool]:
         """Iterative CVaR JEPA-Shield; rejects fail-closed if mean or flow branch is unsafe."""
         mean, log_std = self.actor(z_t, z_goal - z_t, prev_act)
-        std = log_std.exp()
-        best_acts = (-0.5 * prev_act).clamp(-1.0, 1.0)
+        mean = mean * self.action_bound
+        std = log_std.exp() * self.action_bound
+        best_acts = (-0.5 * prev_act).clamp(-self.action_bound, self.action_bound)
         rejected = False
         for b in range(z_t.size(0)):
             zb = z_t[b : b + 1].expand(num_samples, -1)
             cur_mean, cur_std = mean[b], std[b]
             noise = torch.randn(num_samples, mean.size(-1), device=mean.device)
-            ab = (cur_mean + cur_std * noise).clamp(-1.0, 1.0)
+            ab = (cur_mean + cur_std * noise).clamp(-self.action_bound, self.action_bound)
             ab[0] = cur_mean
             safe_mask = torch.zeros(num_samples, dtype=torch.bool, device=mean.device)
             z_next = zb
@@ -95,7 +100,12 @@ class ShieldedPlanner:
                 w = self.sdf(z_next)
                 if flow_field is not None and flow_branches > 0:
                     for _ in range(flow_branches):
-                        w = torch.maximum(w, self.sdf(flow_field.sample(zb, ab, steps=4)))
+                        z_br = (
+                            flow_field.sample_composite(zb, ab, z_next, steps=4)
+                            if flow_field.residual
+                            else flow_field.sample(zb, ab, steps=4)
+                        )
+                        w = torch.maximum(w, self.sdf(z_br))
                 safe_mask = ViabilitySDF.is_safe(w, self.tau_max)
                 if r == rounds - 1:
                     break
@@ -103,7 +113,7 @@ class ShieldedPlanner:
                     d = (z_next - z_goal[b : b + 1]).norm(dim=-1).masked_fill(~safe_mask, 1e9)
                     elite = ab[d.topk(min(4, int(safe_mask.sum())), largest=False).indices]
                     cur_mean = elite.mean(dim=0)
-                    ab = (cur_mean + 0.5 * cur_std * torch.randn_like(ab)).clamp(-1.0, 1.0)
+                    ab = (cur_mean + 0.5 * cur_std * torch.randn_like(ab)).clamp(-self.action_bound, self.action_bound)  # noqa: E501
                     ab[0] = elite[0]
                 else:
                     ab = self._nudge_safe(zb, ab, step_fn)

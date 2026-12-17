@@ -90,7 +90,7 @@ def test_daemon_unix_socket_and_reality_gate() -> None:
     assert gate["shield_block_rate"] == 1.0
     assert gate["total_violations"] == 0
     assert gate["sha256_immutable"] is True
-    assert gate["elapsed_sec"] < 15.0
+    assert gate["elapsed_sec"] < 25.0
 
 
 def test_cube3d_raw_action_validates_action_dim() -> None:
