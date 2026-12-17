@@ -53,7 +53,7 @@ class LatentBeliefFilter(nn.Module):
         action: torch.Tensor,
         transition_fn: Callable[[torch.Tensor, torch.Tensor], torch.Tensor],
     ) -> BeliefState:
-        """Propagate (mu, var) via 2D+1 unscented sigma points + strictly positive process noise Q."""
+        """Propagate (mu, var) via 2D+1 unscented sigma points + positive process noise Q."""
         mu, var = belief.mu, belief.log_var.exp().clamp_min(1e-6)
         b, d = mu.shape
         scale = math.sqrt(float(d) + 1.0)

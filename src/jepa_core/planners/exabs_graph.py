@@ -51,7 +51,7 @@ def graph_subgoals(
     iqr = float((torch.quantile(wf, 0.75) - torch.quantile(wf, 0.25)).clamp_min(1e-2).item())
     pos_d = raw_d[raw_d > 0.0]
     med_d = float(pos_d.median().clamp_min(1e-2).item()) if pos_d.numel() > 0 else 1.0
-    node_pen = (med_d / iqr) * torch.relu(w_nodes - (tau_max - 0.5 * iqr))
+    node_pen = 2.0 * (med_d / iqr) * torch.relu(w_nodes - (tau_max - 0.5 * iqr))
     dmat = raw_d + node_pen.unsqueeze(0)
     if compressed:
         d_pos = raw_d.masked_fill(raw_d <= 0.0, float("inf"))

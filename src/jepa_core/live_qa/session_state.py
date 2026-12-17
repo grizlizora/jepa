@@ -1,11 +1,11 @@
-"""Initial state, goal error, and GENERIC entropy tracking helpers for WorldSession."""
+"""Initial state, goal error, belief filter, ACI verdict & GENERIC helpers for WorldSession."""
 
 from __future__ import annotations
 
 import torch
 import torch.nn.functional as F
 
-from jepa_core.dynamics import GenericEntropyStep
+from jepa_core.dynamics import GenericEntropyStep, update_conformal_tau
 from jepa_core.live_qa.session_ops import SessionBundle
 
 
@@ -47,7 +47,6 @@ def train_entropy_step(ent: GenericEntropyStep, z_tr: torch.Tensor, acts: torch.
 
 
 def initial_world_state(world_name: str, b: SessionBundle, dev: torch.device) -> torch.Tensor:
-    """Return canonical initial physical state tensor for the selected world."""
     if b.arm is not None:
         st = torch.zeros(1, 14, device=dev)
         st[0, :7] = torch.tensor([0.2, -0.3, 0.1, -0.4, 0.1, 0.2, 0.0], device=dev)
@@ -58,23 +57,19 @@ def initial_world_state(world_name: str, b: SessionBundle, dev: torch.device) ->
         return st
     if b.vis is not None:
         return torch.tensor([[0.10, 0.0, 0.0, 0.0]], device=dev)
-    x0 = 0.38 if world_name == "two_room" else 0.15
-    return torch.tensor([[x0, -0.35, 0.0, 0.0]], device=dev)
+    return torch.tensor([[0.38 if world_name == "two_room" else 0.15, -0.35, 0.0, 0.0]], device=dev)
 
 
 def compute_goal_err(
     st: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None,
     goal_xyz: list[float] | None, goal_q: list[float] | None,
 ) -> float:
-    """Compute world-appropriate physical goal error."""
     dev = st.device
     if b.arm is not None and goal_q is not None:
         return float((st[:, :7] - torch.tensor([goal_q[:7]], device=dev)).norm().item())
     if b.arm is not None and goal_xyz is not None:
-        ee = b.arm.fk_and_jacobians(st[:, :7])[2]
-        return float((ee - torch.tensor([goal_xyz[:3]], device=dev)).norm().item())
-    g2 = (goal_xy or [0.4, 0.4])[:2]
-    return float((st[:, :2] - torch.tensor([g2], device=dev)).norm().item())
+        return float((b.arm.fk_and_jacobians(st[:, :7])[2] - torch.tensor([goal_xyz[:3]], device=dev)).norm().item())  # noqa: E501
+    return float((st[:, :2] - torch.tensor([(goal_xy or [0.4, 0.4])[:2]], device=dev)).norm().item())  # noqa: E501
 
 
 def advance_entropy(
@@ -87,8 +82,7 @@ def advance_entropy(
     s_idx = 2 * b.symp.q_dim
     parts = [zt[..., :s_idx], torch.tensor([[entropy_s]], device=zt.device, dtype=zt.dtype)]
     if b.entropy_step.sem_dim > 0:
-        sem = c_sem if c_sem is not None else torch.zeros(1, b.entropy_step.sem_dim, device=zt.device, dtype=zt.dtype)  # noqa: E501
-        parts.append(sem)
+        parts.append(c_sem if c_sem is not None else torch.zeros(1, b.entropy_step.sem_dim, device=zt.device, dtype=zt.dtype))  # noqa: E501
     z_e = torch.cat(parts, dim=-1)
     ref_e0 = float(b.entropy_step.energy(z_e, act).item()) if e0 is None else e0
     z_e1, ds = b.entropy_step.step(z_e, act)
@@ -100,7 +94,6 @@ def encode_session_obs(
     b: SessionBundle, st: torch.Tensor, hist: list[torch.Tensor],
     fault_id: str | None, prev_st: torch.Tensor | None = None,
 ) -> torch.Tensor:
-    """Encode current world state (with 2-frame stacking + occlusion for visual worlds)."""
     if b.vis is None:
         return b.enc(st.unsqueeze(1))[1][:, 0]
     occ = (0, 1) if fault_id == "OCCLUSION" else None
@@ -114,9 +107,6 @@ def apply_strict_cow_aci(
     b: SessionBundle, zt: torch.Tensor, act: torch.Tensor, zp: torch.Tensor, zr: torch.Tensor,
     step_idx: int, last_surp: float, step_viol: bool, init_tau: float,
 ) -> tuple[float, float]:
-    """Update tonic surprise, CoW anchor/fast weights, and bounded ACI tau_max in strict mode."""
-    from jepa_core.dynamics import update_conformal_tau
-
     za, base_surp = torch.cat([zt, act], -1), float((zr - zp).norm().item())
     new_surp = max(base_surp, 0.7 * last_surp) if step_idx > 0 else base_surp
     if base_surp <= b.cow.tau_enter:

@@ -7,8 +7,8 @@ from collections.abc import Callable
 import torch
 from torch import nn
 
+from jepa_core.dynamics import semantic_channel as sc
 from jepa_core.dynamics import symplectic_nets as sn
-from jepa_core.dynamics.semantic_channel import SemanticTransitionNet, ema_adaptive_depth, metric_midpoint_dissipate  # noqa: E501
 from jepa_core.dynamics.symplectic_nets import PotentialNet
 from jepa_core.dynamics.tao_symplectic import FullSPDMetricNet, GaugeConnectionNet, tao_step_4d
 from jepa_core.registry import PREDICTORS
@@ -35,7 +35,7 @@ class SymplecticPredictor(nn.Module):
         self.gauge = GaugeConnectionNet(self.q_dim) if (use_gauge and integrator == "tao") else None
         self.dissipation = sn.DissipationNet(self.q_dim) if dissipative else None
         self.jump = sn.JumpGateNet(self.q_dim, act_dim) if jump_gate else None
-        self.sem = SemanticTransitionNet(sem_dim, self.q_dim, act_dim, hidden_dim) if sem_dim > 0 else None  # noqa: E501
+        self.sem = sc.SemanticTransitionNet(sem_dim, self.q_dim, act_dim, hidden_dim) if sem_dim > 0 else None  # noqa: E501
         self._surp_ema: torch.Tensor
         self._surp_var: torch.Tensor
         self._surp_init: torch.Tensor
@@ -63,10 +63,10 @@ class SymplecticPredictor(nn.Module):
     def _tao_damp(self, q: torch.Tensor, p: torch.Tensor, dt_eff: float) -> torch.Tensor:
         assert self.full_mass is not None
         pi = p - self.gauge(q) if self.gauge is not None else p
-        return metric_midpoint_dissipate(q, p, self.full_mass(q), self.dissipation_rate(q, pi), dt_eff, self.gauge)  # noqa: E501
+        return sc.metric_midpoint_dissipate(q, p, self.full_mass(q), self.dissipation_rate(q, pi), dt_eff, self.gauge)  # noqa: E501
 
     def adaptive_steps(self, surprise: torch.Tensor | float | None) -> int:
-        return ema_adaptive_depth(surprise, self.k_max, self._surp_ema, self._surp_var, self._surp_init)  # noqa: E501
+        return sc.ema_adaptive_depth(surprise, self.k_max, self._surp_ema, self._surp_var, self._surp_init)  # noqa: E501
 
     def step_4d(self, z4: torch.Tensor, a: torch.Tensor, sub_dt: float | None = None, c_sem: torch.Tensor | None = None) -> torch.Tensor:  # noqa: E501
         assert self.full_mass is not None

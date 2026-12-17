@@ -55,15 +55,20 @@ describe('Agent-at-the-Helm deterministic MCP replay & JSONL trace recorder', ()
       assert.ok((nav['goal_err'] as number) < (nav['goal_err_before'] as number));
       assert.equal(parseData(await call('jepa_reset_world'))['step'], 0);
 
-      // Mission 2: Point-A snapshot -> FRICTION_SHIFT CoW -> rollback SHA-256 invariance
-      assert.equal(parseData(await call('jepa_snapshot'))['base_sha256'], sha0);
+      // Mission 2: Point-A snapshot -> FRICTION_SHIFT CoW -> verdict ACI -> rollback SHA-256
+      const snap = parseData(await call('jepa_snapshot'));
+      assert.equal(snap['base_sha256'], sha0);
+      assert.ok((snap['physics_telemetry'] as Record<string, unknown>)['detail_request']);
       await call('jepa_inject_fault', { action: 'apply', id: 'FRICTION_SHIFT' });
       const ad = parseData(await call('jepa_plan_step', { goal_xy: [0.38, 0.4], steps: 6 }));
       assert.equal(ad['cow_active'], true);
+      const vd = parseData(await call('jepa_report_verdict', { verdict: 'false_alarm_camera' }));
+      assert.ok((vd['tau_max'] as number) > (vd['tau_before'] as number));
       await call('jepa_inject_fault', { action: 'clear' });
       const rb = parseData(await call('jepa_rollback'));
       assert.equal(rb['rolled_back'], true);
       assert.equal(rb['base_sha256'], sha0);
+      assert.ok((rb['physics_telemetry'] as Record<string, unknown>)['detail_request']);
 
       // Mission 3: 7-DoF manipulator Tao + GENERIC entropy
       await call('jepa_start_world', { world: 'arm_7dof', seed: 42, integrator: 'tao', track_entropy: true });

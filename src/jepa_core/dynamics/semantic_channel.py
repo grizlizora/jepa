@@ -25,7 +25,7 @@ def ema_adaptive_depth(
             ema.fill_(val)
             var.fill_(max(0.04 * val * val, 1e-4))
             init.fill_(True)
-        return max(1, min(k_max, 1 + int(round(0.5 * (k_max - 1)))))
+        return 1 if val <= 1e-12 else max(1, min(k_max, 1 + int(round(0.5 * (k_max - 1)))))
     mu, v = float(ema.item()), max(float(var.item()), 1e-4)
     lvl = 1.0 / (1.0 + math.exp(-max(-10.0, min(10.0, 2.0 * (val - mu) / math.sqrt(v)))))
     with torch.no_grad():

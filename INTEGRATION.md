@@ -1,8 +1,12 @@
-# Integration Guide: Plugging Hybrid JEPA Core (`v0.5.0`) Into Any Backbone
+# Integration Guide: Plugging Hybrid JEPA Core (`v0.7.0`) Into Any Backbone
 
 > **Back to overview:** [README.md](README.md) · **License:** [MIT](LICENSE)
 
-**Hybrid JEPA Core (`v0.5.0`)** is designed as a lightweight, backbone-agnostic plug-in layer (`PyTorch >= 2.1`, `numpy >= 1.24`, `CPU / MPS / CUDA`). You do **not** need to rewrite or retrain a large vision, video, robotics, or LLM/VLM foundation model (`DINOv2`, `V-JEPA`, `LeRobot ACT / Diffusion Policy`, `VLA`, or an `LLM` transformer). Instead, you attach the physics, semantic subspace, safety, and fast-adaptation modules in a compact latent space (`16–64D`) on top of your existing embeddings — or connect externally via the zero-dependency 12-tool `stdio` MCP server.
+**Hybrid JEPA Core (`v0.7.0`)** is designed as a lightweight, backbone-agnostic plug-in layer (`PyTorch >= 2.1`, `numpy >= 1.24`, `CPU / MPS / CUDA`). You do **not** need to rewrite or retrain a large vision, video, robotics, or LLM/VLM foundation model (`DINOv2`, `V-JEPA`, `LeRobot ACT / Diffusion Policy`, `VLA`, or an `LLM` transformer). Instead, you attach the physics, belief-filtering, semantic subspace, safety, and fast-adaptation modules in a compact latent space (`16–64D`) on top of your existing embeddings — or connect externally via the zero-dependency 13-tool symbiotic `stdio` MCP server (`physics_prior` + localized `zones`, `detail_request`, `jepa_report_verdict`, `zero_retrain`, `regime_mode`).
+
+### Why Standalone JEPA Cannot Replace an LLM (`LLM Commander → JEPA Instrument`)
+
+By the **Data Processing Inequality**, a standalone JEPA encoder compressing observations into a compact latent state cannot reconstruct unseen material or intent priors (*glass vs. steel, slippery water puddle vs. dry shadow, or intentional sci-fi portal rules*) before first contact. In `v0.7.0`, the LLM acts as the **Commander** injecting global or localized `physics_prior.zones` and `text_embed` into `c_sem`, JEPA acts as the **Instrument** running symplectic dynamics, `LatentBeliefFilter`, and `ViabilitySDF` while emitting epistemic `detail_request` (`roi_bbox`, `slot_id`, `frame_window`, `refined_desync_sec`), and the LLM closes the loop via `jepa_report_verdict` (`true_violation` / `false_alarm_camera` / `expected_context` → ACI `tau_max`) or `override_reanchor`.
 
 ---
 
@@ -146,9 +150,9 @@ assert cow.base_sha256() == base_hash
 
 ---
 
-## Recipe 3: Direct Under-the-Hood LLM / VLM World-Model Integration (`v0.5.0`)
+## Recipe 3: Direct Under-the-Hood LLM / VLM World-Model Integration (`v0.7.0`)
 
-Attach Hybrid JEPA Core directly to an LLM/VLM transformer's final hidden states (`hidden_states[-1]`) alongside multi-object `SlotVisualEncoder`, `CrossModalJEPA`, `PhaseSpaceLayout(q_dim, sem_dim)`, `GenericEntropyStep` (`Tao 4d` + metric-consistent dissipation), and matrix-free `SADL(use_slq=True)`:
+Attach Hybrid JEPA Core directly to an LLM/VLM transformer's final hidden states (`hidden_states[-1]`) alongside multi-object `SlotVisualEncoder`, `CrossModalJEPA` (Centered Tangent Alignment), `LatentBeliefFilter` for occluded states, `PhaseSpaceLayout(q_dim, sem_dim)`, `GenericEntropyStep` (`Tao 4d` + convex $U(s)$ / $T(s)$ entropy feedback), and centered matrix-free `SADL(use_slq=True)`:
 
 ```python
 import torch
@@ -197,7 +201,7 @@ assert float(ds.min().item()) >= 0.0
 
 ---
 
-## Recipe 4: LLM / Agentic Tool Control (12-Tool Native `stdio` MCP Server)
+## Recipe 4: LLM / Agentic Tool Control (13-Tool Native `stdio` MCP Server)
 
 ### Option A — Plug-and-Play MCP Server (Zero `npm install`, Optional JSONL Trace Recorder)
 
@@ -217,8 +221,8 @@ Connect **Claude Desktop, Claude Code, Cursor, Antigravity, or Windsurf** direct
 }
 ```
 
-Exposes all **12 `v0.5.0` MCP tools**:
-`jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault` *(fail-closed when `action="apply"` without `id`)*, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate` *(includes `two_room`, `cube3d`, `visual`, `arm_7dof`, SWM)*, `jepa_analyze_media` *(supports `use_slq`, `seed`, `audio_path`, `extract_video_audio`, `text_command`, returning `source_anomaly_frames` & `source_desync_peak_frame`)*, `jepa_verify_formal` *(live Z3, SymPy, Quint + two-sided ITF replay)*, and `jepa_stop`.
+Exposes all **13 `v0.7.0` symbiotic MCP tools** (with bidirectional `physics_prior` + localized `zones` + `text_embed` → `c_sem`, `zero_retrain` / `checkpoint_path`, structured `physics_telemetry` + `detail_request` + `belief_trace_var`, `jepa_report_verdict` → ACI, and `regime_mode`: `strict` | `advisory` | `override_reanchor`):
+`jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_report_verdict`, `jepa_inject_fault` *(fail-closed when `action="apply"` without `id`)*, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate` *(includes `two_room`, `cube3d`, `visual`, `arm_7dof`, SWM)*, `jepa_analyze_media` *(4-modality coarse-to-fine: `photo_spatial` + `roi_bbox`, video slot localization + `fine_zoom`, local high-res STFT `refined_desync_sec`, `text_embed`, localized `zones`, `use_slq`, `seed`, returning `physics_telemetry` + `detail_request`)*, `jepa_verify_formal` *(live Z3, 3-point CTA SymPy, Quint + 6-action two-sided ITF replay)*, and `jepa_stop`.
 
 Verify both MCP suites offline:
 ```bash
@@ -231,4 +235,4 @@ node --experimental-strip-types --test mcp/test/mcp-server.test.ts mcp/test/helm
 PYTHONPATH=src uv run python -m jepa_core.live_qa.daemon --sock /tmp/jepa_qa.sock
 ```
 
-Supported commands: `start`, `reset-world`, `status`, `plan-step`, `raw-action`, `fault`, `snapshot`, `rollback`, `suite`, `reality-gate`, `analyze-media`, `verify-formal`, `stop`.
+Supported commands: `start`, `reset-world`, `status`, `plan-step`, `raw-action`, `report-verdict`, `fault`, `snapshot`, `rollback`, `suite`, `reality-gate`, `analyze-media`, `verify-formal`, `stop`.

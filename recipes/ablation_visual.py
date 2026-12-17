@@ -77,7 +77,8 @@ def run_visual_ablation(
         opt.zero_grad()
         h, z = enc(x_tr)
         dz = kinetic_whitened_sigreg(
-            sigreg, z[..., :q_dim], z[..., q_dim:], lambda qq: symp.inv_mass(qq).detach(), symp.gauge
+            sigreg, z[..., :q_dim], z[..., q_dim:],
+            lambda qq: symp.inv_mass(qq).detach(), symp.gauge,
         ) / z.size(1)
         q_sphere = (z[..., :q_dim].norm(dim=-1) - 1.0).square().mean() + z[..., :q_dim].mean((0, 1)).square().mean()  # noqa: E501
         l_anti = cfg.lambda_sigreg * dz + 0.5 * q_sphere + cfg.lambda_sadl * sadl(h, z, dz, d_zero)

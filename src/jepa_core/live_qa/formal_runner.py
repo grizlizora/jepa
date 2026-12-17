@@ -105,7 +105,8 @@ def _check_quint() -> dict[str, Any]:
         p2 = subprocess.run([qbin, "run", "--seed=133", "--max-steps=20", "--max-samples=40", "--invariant=inv_anchor_safe", str(m2)], text=True, capture_output=True)  # noqa: E501
         det["zero_mock_mutant_violation"] = p1.returncode != 0 and "violation" in (p1.stdout + p1.stderr).lower()  # noqa: E501
         det["zero_mock_anchor_violation"] = p2.returncode != 0 and "violation" in (p2.stdout + p2.stderr).lower()  # noqa: E501
-        total_states, replay_ok, seen_all = 0, True, set()
+        total_states, replay_ok = 0, True
+        seen_all: set[str] = set()
         for seed in (133, 777, 1009, 2027):
             itf_p = Path(td) / f"trace_{seed}.itf.json"
             pt = subprocess.run([qbin, "run", f"--seed={seed}", "--max-steps=18", "--max-samples=1", f"--out-itf={itf_p}", str(QUINT_SPEC)], text=True, capture_output=True)  # noqa: E501

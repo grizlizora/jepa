@@ -46,7 +46,7 @@ def test_intphys2_and_ssv2_passive_occlusion_and_arrow() -> None:
             if x > 0.50:
                 x, vx = 0.50 - (x - 0.50), -abs(vx)
     imgs_tr = render_occluded_ball(pos_tr, col_tr, occluder_x=occ_x, wall_x=0.58, size=64, radius=r_ball)  # noqa: E501
-    # Verify occluder width (0.44) strictly exceeds ball diameter (0.28) so ball is 100% hidden at t=3
+    # Occluder width (0.44) strictly exceeds ball diameter (0.28): 100% hidden at t=3
     assert (occ_x[1] - occ_x[0]) > 2.0 * r_ball
     x_tr = stack_frames(imgs_tr, k=2)
     base_enc, app_head = VisualConvEncoder(6, 32, 12), torch.nn.Linear(32, 12)
@@ -416,19 +416,27 @@ def test_libero_calvin_simpler_and_sensor_noise_latency() -> None:
     v_sess = WorldSession("visual", seed=42, prefer_device="cpu")
     assert v_sess.b.vis is not None
     orig_render = v_sess.b.vis.render
-    lag_buf: list[torch.Tensor] = []
+    lag_state: dict[str, object] = {"step": -1, "prev_img": None, "cur_img": None}
 
     def _shifted_lag_render(traj: torch.Tensor, **kw: object) -> torch.Tensor:
         imgs = orig_render(traj, **kw)  # type: ignore[arg-type]
         shifted = (imgs * 0.85 + 0.08 + 0.02 * torch.randn_like(imgs)).clamp(0.0, 1.0)
-        if not lag_buf:
-            lag_buf.append(shifted.clone())
+        # Apply 1-step observation lag strictly to current-state zt observations (not goal or zr)
+        is_zt_obs = (
+            traj.size(0) == 1 and traj.size(1) == 2
+            and torch.equal(traj[0, 1], v_sess.state[0])
+            and not torch.equal(traj[0, 0], traj[0, 1])
+        )
+        if not is_zt_obs:
             return shifted
-        prev = lag_buf[-1]
-        lag_buf.append(shifted.clone())
-        return prev if prev.shape == shifted.shape else shifted
+        if lag_state["step"] != v_sess.step_idx:
+            lag_state["prev_img"] = lag_state["cur_img"]
+            lag_state["cur_img"] = shifted.clone()
+            lag_state["step"] = v_sess.step_idx
+        prev = lag_state["prev_img"]
+        return prev if isinstance(prev, torch.Tensor) and prev.shape == shifted.shape else shifted
 
-    v_sess.b.vis.render = _shifted_lag_render  # type: ignore[method-assign]
+    v_sess.b.vis.render = _shifted_lag_render  # type: ignore[method-assign,assignment]
     simpler_res = v_sess.plan_step(goal_xy=[0.0, 0.65], steps=6)
     assert simpler_res["violations"] == 0
     assert simpler_res["goal_err"] < simpler_res["goal_err_before"]

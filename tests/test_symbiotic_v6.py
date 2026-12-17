@@ -8,6 +8,7 @@ import pytest
 import torch
 
 from jepa_core.live_qa.media_analyzer import analyze_media
+from jepa_core.live_qa.session_ops import step_world_phys
 from jepa_core.live_qa.symbiotic_bridge import (
     encode_physics_prior,
     validate_regime_mode,
@@ -68,7 +69,9 @@ def test_symbiotic_regimes_scifi_reanchor_sha256_and_anchor_immutability() -> No
         assert sess.b.cow._anchor.x is not None and torch.equal(sess.b.cow._anchor.x, anc_x_before)
 
     # Sci-fi teleportation / non-classical override under override_reanchor:
-    # damps momentum, resets fast weights, leaves base_sha256 & anchors untouched
+    # damps momentum strictly vs undamped physics, resets fast weights, preserves base_sha256
+    pre_st = sess.state.clone()
+    undamped_vel = float(step_world_phys(pre_st, torch.tensor([[1.0, 0.0]]), sess.fault_id, sess.b)[0, 2:4].norm().item())  # noqa: E501
     r_ov = sess.raw_action(
         [1.0, 0.0],
         physics_prior={"friction": 0.1, "fragility": 0.0, "region": "sci-fi portal"},
@@ -82,7 +85,23 @@ def test_symbiotic_regimes_scifi_reanchor_sha256_and_anchor_immutability() -> No
     else:
         assert sess.b.cow._anchor.x is None
     assert sess.last_base_surp == 0.0 and sess._e0 is None
-    assert float(sess.b.cow.fast_b.abs().max().item()) == 0.0
+    assert float(sess.b.cow.fast_b.detach().abs().max().item()) == 0.0
+    assert sess.b.cow.fast_bias is not None and float(sess.b.cow.fast_bias.detach().abs().max().item()) == 0.0  # noqa: E501
+    vel_after_ov = float(sess.state[0, 2:4].norm().item())
+    assert undamped_vel > 1e-4 and vel_after_ov < undamped_vel * 0.6
+
+    # Follow-up strict plan_step continues cleanly after override_reanchor
+    p_after = sess.plan_step(goal_xy=[0.42, 0.35], steps=2, regime_mode="strict")
+    assert TELEM_KEYS <= set(p_after["physics_telemetry"].keys())
+    assert "detail_request" in p_after["physics_telemetry"]
+
+    # Empty regime_mode fails closed; snapshot & rollback emit full physics_telemetry
+    with pytest.raises(ValueError, match="INVALID_ARG:regime_mode"):
+        sess.raw_action([0.0, 0.0], regime_mode="")
+    snap = sess.snapshot()
+    rb = sess.rollback()
+    assert TELEM_KEYS <= set(snap["physics_telemetry"].keys())
+    assert TELEM_KEYS <= set(rb["physics_telemetry"].keys())
 
     # Fault & reset also emit full physics_telemetry
     f_res = sess.fault("apply", "FRICTION_SHIFT")

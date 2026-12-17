@@ -32,12 +32,13 @@ class FullSPDMetricNet(nn.Module):
         self._eye: torch.Tensor
 
     def forward(self, q: torch.Tensor) -> torch.Tensor:
-        raw, lead, d = self.fc2(F.silu(self.fc1(q))), q.shape[:-1], self.q_dim
+        raw = 3.0 * torch.tanh(self.fc2(F.silu(self.fc1(q))) / 3.0)
+        lead, d = q.shape[:-1], self.q_dim
         l_mat = torch.zeros(*lead, d, d, device=q.device, dtype=q.dtype)
         l_mat[..., self._rows, self._cols] = raw
         diag = torch.diagonal(l_mat, dim1=-2, dim2=-1)
         eye = self._eye.to(device=q.device, dtype=q.dtype)
-        l_mat = l_mat - torch.diag_embed(diag) + torch.diag_embed(torch.exp(diag.clamp(-3.0, 3.0)))
+        l_mat = l_mat - torch.diag_embed(diag) + torch.diag_embed(torch.exp(diag))
         return l_mat @ l_mat.transpose(-1, -2) + self.eps * eye
 
 

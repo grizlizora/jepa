@@ -76,17 +76,24 @@ def run_sympy_proofs() -> dict[str, Any]:
     rads = [sp.Matrix([s1, s2]) for s1 in (-1, 1) for s2 in (-1, 1)]
     slq_unbiased = sp.simplify(sum((v.T * am * v)[0] for v in rads) / len(rads) - am.trace()) == 0
 
-    # 5. Centered Tangent Alignment translation, positive-scale, and SO(2) rotational invariance
-    x1, x2, y1, y2, c1, c2, th = sp.symbols("x1 x2 y1 y2 c1 c2 th", real=True)
+    # 5. Non-degenerate 3-point Centered Tangent Alignment: translation, scale & SO(2) invariance
+    x1, x2, y1, y2, z1, z2, c1, c2, th = sp.symbols("x1 x2 y1 y2 z1 z2 c1 c2 th", real=True)
     lam = sp.Symbol("lam", real=True, positive=True)
-    v1, v2, shift = sp.Matrix([x1, x2]), sp.Matrix([y1, y2]), sp.Matrix([c1, c2])
+    v1, v2, v3 = sp.Matrix([x1, x2]), sp.Matrix([y1, y2]), sp.Matrix([z1, z2])
+    shift = sp.Matrix([c1, c2])
     rot = sp.Matrix([[sp.cos(th), -sp.sin(th)], [sp.sin(th), sp.cos(th)]])
-    u1, u2 = v1 - sp.Rational(1, 2) * (v1 + v2), v2 - sp.Rational(1, 2) * (v1 + v2)
-    tv1, tv2 = lam * (rot * v1) + shift, lam * (rot * v2) + shift
-    tu1, tu2 = tv1 - sp.Rational(1, 2) * (tv1 + tv2), tv2 - sp.Rational(1, 2) * (tv1 + tv2)
+    mu_v = (v1 + v2 + v3) / 3
+    u1, u2 = v1 - mu_v, v2 - mu_v
+    tv1, tv2, tv3 = lam * (rot * v1) + shift, lam * (rot * v2) + shift, lam * (rot * v3) + shift
+    mu_t = (tv1 + tv2 + tv3) / 3
+    tu1, tu2 = tv1 - mu_t, tv2 - mu_t
     cos_raw = (u1.T * u2)[0] / sp.sqrt((u1.T * u1)[0] * (u2.T * u2)[0])
     cos_tr = (tu1.T * tu2)[0] / sp.sqrt((tu1.T * tu1)[0] * (tu2.T * tu2)[0])
-    tangent_inv = sp.simplify(sp.trigsimp(cos_tr - cos_raw)) == 0
+    tangent_inv = (
+        sp.simplify(sp.trigsimp(rot.T * rot - eye2)) == sp.zeros(2)
+        and sp.simplify(sp.trigsimp((tu1.T * tu2)[0] - (lam**2) * (u1.T * u2)[0])) == 0
+        and sp.simplify(sp.trigsimp(cos_tr - cos_raw)) == 0
+    )
 
     det = {
         "tao_det_one": tao_det, "tao_symplectic": tao_symp, "tao_u1_gauge_symplectic": tao_gauge,

@@ -68,8 +68,9 @@ class ShieldedPlanner:
             a_req = ab.detach().requires_grad_(True)
             w = self.sdf(step_fn(zb, a_req))
             grad_a = torch.autograd.grad(w.sum(), a_req)[0]
-        disp = float(w.detach().std(unbiased=False).clamp_min(1e-2).item()) if w.numel() > 1 else 0.05  # noqa: E501
-        excess = torch.relu(w - self.tau_max + 0.1 * disp)
+        w_det = w.detach()
+        margin = 0.15 * torch.maximum(w_det.std(unbiased=False), (w_det - self.tau_max).abs().mean()) if w.numel() > 1 else 0.15 * (w_det - self.tau_max).abs()  # noqa: E501
+        excess = torch.relu(w - self.tau_max) + margin
         denom = grad_a.square().sum(dim=-1) + 1e-4
         step = (excess / denom).unsqueeze(-1) * grad_a
         return (ab - step).clamp(-self.action_bound, self.action_bound)

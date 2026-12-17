@@ -28,6 +28,7 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
     cmd = str(req.get("cmd", "")).strip()
     args: dict[str, Any] = req.get("args") or {}
     norm = cmd.replace("_", "-")
+    f_opt = lambda k: [float(v) for v in args[k]] if args.get(k) is not None else None  # noqa: E731, E501
     try:
         if norm == "start":
             state.session = WorldSession(
@@ -36,24 +37,25 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
                 integrator=str(args.get("integrator", "verlet")),
                 track_entropy=bool(args.get("track_entropy", False)),
                 physics_prior=args.get("physics_prior"),
-                regime_mode=str(args.get("regime_mode", "strict")),
+                regime_mode="strict" if args.get("regime_mode") is None else str(args["regime_mode"]),  # noqa: E501
+                checkpoint_path=args.get("checkpoint_path"),
+                zero_retrain=bool(args.get("zero_retrain", False)),
+                text_embed=f_opt("text_embed"),
             )
             return {"ok": True, "cmd": cmd, "data": state.session.status()}
         if norm == "stop":
             state.should_stop = True
             return {"ok": True, "cmd": cmd, "data": {"stopped": True}}
         if norm == "suite":
-            res = run_multi_world_suite(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))  # noqa: E501
-            return {"ok": True, "cmd": cmd, "data": res}
+            return {"ok": True, "cmd": cmd, "data": run_multi_world_suite(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))}  # noqa: E501
         if norm == "reality-gate":
-            gate = run_reality_gate(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))  # noqa: E501
-            return {"ok": True, "cmd": cmd, "data": gate}
+            return {"ok": True, "cmd": cmd, "data": run_reality_gate(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))}  # noqa: E501
         if norm == "verify-formal":
             checks = args.get("checks")
             return {"ok": True, "cmd": cmd, "data": run_formal_checks([str(c) for c in checks] if checks else None)}  # noqa: E501
         if norm == "analyze-media":
             paths = [str(p) for p in (args.get("paths") or [])]
-            res_m = analyze_media(paths, str(args.get("backbone", "auto")), bool(args.get("offline", True)), args.get("device", "cpu"), seed=int(args.get("seed", 42)), audio_path=args.get("audio_path"), extract_video_audio=bool(args.get("extract_video_audio", False)), text_command=args.get("text_command"), use_slq=bool(args.get("use_slq", False)), physics_prior=args.get("physics_prior"), align_steps=int(args.get("align_steps", 16)))  # noqa: E501
+            res_m = analyze_media(paths, str(args.get("backbone", "auto")), bool(args.get("offline", True)), args.get("device", "cpu"), seed=int(args.get("seed", 42)), audio_path=args.get("audio_path"), extract_video_audio=bool(args.get("extract_video_audio", False)), text_command=args.get("text_command"), use_slq=bool(args.get("use_slq", False)), physics_prior=args.get("physics_prior"), align_steps=int(args.get("align_steps", 16)), text_embed=f_opt("text_embed"))  # noqa: E501
             return {"ok": True, "cmd": cmd, "data": res_m}
         if state.session is None:
             return {"ok": False, "cmd": cmd, "error": "SESSION_NOT_STARTED"}
@@ -62,16 +64,17 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
             return {"ok": True, "cmd": cmd, "data": sess.status()}
         if norm == "reset-world":
             return {"ok": True, "cmd": cmd, "data": sess.reset_state()}
+        if norm == "report-verdict":
+            return {"ok": True, "cmd": cmd, "data": sess.report_verdict("" if args.get("verdict") is None else str(args["verdict"]))}  # noqa: E501
         if norm == "plan-step":
-            f_opt = lambda k: [float(v) for v in args[k]] if args.get(k) is not None else None  # noqa: E731, E501
             gxy = f_opt("goal_xy") or f_opt("goalXy")
             yaw = float(args.get("goal_yaw", args.get("goalYaw", 0.65)))
-            res_p = sess.plan_step(gxy, yaw, int(args.get("steps", 5)), f_opt("goal_xyz"), f_opt("goal_q"), physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"))  # noqa: E501
+            res_p = sess.plan_step(gxy, yaw, int(args.get("steps", 5)), f_opt("goal_xyz"), f_opt("goal_q"), physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"), llm_verdict=args.get("llm_verdict"), text_embed=f_opt("text_embed"))  # noqa: E501
             return {"ok": True, "cmd": cmd, "data": res_p}
         if norm == "raw-action":
             raw = args.get("action", [1.0, 0.0])
             act = [float(v) for v in (json.loads(raw) if isinstance(raw, str) else raw)]
-            return {"ok": True, "cmd": cmd, "data": sess.raw_action(act, physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"))}  # noqa: E501
+            return {"ok": True, "cmd": cmd, "data": sess.raw_action(act, physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"), llm_verdict=args.get("llm_verdict"))}  # noqa: E501
         if norm == "fault":
             fid = args.get("id")
             return {"ok": True, "cmd": cmd, "data": sess.fault(str(args.get("action", "apply")), None if fid is None else str(fid))}  # noqa: E501

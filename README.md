@@ -1,6 +1,6 @@
-# Hybrid JEPA Core (`v0.5.0`)
+# Hybrid JEPA Core (`v0.7.0`)
 
-**Axiom-Breaking World Model Architecture: Symplectic `Tao 4d` + $U(1)$ Gauge & `GENERIC` Entropy Mechanics, Structured `[q, p, c_sem]` Latent Subspaces, Multi-Object Slots & Cross-Modal JEPA, Composite `Residual-CFM`, Self-Supervised 4D `State-SDF` + Fail-Closed Shield, Tikhonov `CoW` Fast Weights, and Machine-Checked Z3 / SymPy / Quint Proofs**
+**Axiom-Breaking World Model Architecture: Symplectic `Tao 4d` + $U(1)$ Gauge & True `GENERIC` Entropy Mechanics, Live `LatentBeliefFilter` + Active Focus (`detail_request`), Closed-Loop Symbiotic `LLM ↔ JEPA` Bridge (Localized `zones`, `llm_verdict → ACI`, `override_reanchor`, `zero_retrain` Cache), 4-Modality Coarse-to-Fine Media Pipeline, Centered Tangent Cross-Modal Alignment, Composite `Residual-CFM`, Self-Supervised 4D `State-SDF` + Fail-Closed Shield, Tikhonov `CoW` Fast Weights, and Machine-Checked Z3 / SymPy / Quint Proofs**
 
 **License:** [MIT](LICENSE) · **Integration Guide:** [INTEGRATION.md](INTEGRATION.md) · **Agent Playbook:** [mcp/AGENT_HELM_SCENARIOS.md](mcp/AGENT_HELM_SCENARIOS.md) · **Author:** Roman Vaida ([github.com/grizlizora](https://github.com/grizlizora))
 
@@ -15,63 +15,72 @@ Joint Embedding Predictive Architectures (JEPA) avoid pixel-level generation by 
 3. **Multimodal Averaging:** Deterministic single-step MSE predictors average incompatible futures (e.g., going left vs. going right around an obstacle), producing physically impossible paths.
 4. **Off-Manifold Hallucinations During Planning:** Planners optimize actions blindly in latent space without an explicit physical viability boundary, causing wall collisions, boundary violations, or 3D tipping.
 
-**Hybrid JEPA Core (`v0.5.0`)** replaces these axioms directly in pure PyTorch (`81` `.py` files total, `53` modules in `src/jepa_core/` strictly `<= 135L` each), paired with a zero-dependency TypeScript `stdio` MCP server (`5` `.ts` files, `555` lines, **`12` tools**, optional JSONL trace recorder) and non-tautological **Z3 / SymPy / Quint** formal certificates.
+**Hybrid JEPA Core (`v0.7.0`)** replaces these axioms directly in pure PyTorch (`93` `.py` files total, `60` modules in `src/jepa_core/` strictly `<= 135L` each), paired with a zero-dependency TypeScript `stdio` MCP server (`5` `.ts` files, `577` lines, **`13` tools**, optional JSONL trace recorder) and non-tautological **Z3 / SymPy / Quint** formal certificates.
+
+### Why Standalone JEPA Cannot Replace an LLM (`LLM Commander → JEPA Instrument`)
+
+By the **Data Processing Inequality** ($I(X; Z) \le I(X; X)$), a pure JEPA encoder that compresses sensory streams into an abstract latent representation deliberately discards visual/symbolic detail that is not yet predictive of short-term dynamics. Consequently, a standalone JEPA cannot reconstruct unseen material or semantic priors *before first contact*: from static RGB pixels alone, it cannot know whether a transparent cup is **fragile glass or stainless steel**, whether a dark patch on the floor is a **slippery water puddle or dry shadow**, or whether a user intentionally wants a **non-classical sci-fi portal transition**.
+
+**Hybrid JEPA Core (`v0.7.0`)** resolves this structurally through a closed **Symbiotic `LLM Commander → JEPA Instrument`** loop:
+1. **Localized Prior Injection (`physics_prior` + `zones` + `text_embed`):** The LLM supplies global or spatially/temporally localized priors (`zones`: 3D Gaussian `center`/`radius` + `geometry`, photo/video `bbox`/`frame_range`, audio `time_range_sec`/`freq_band_hz`) directly into `c_sem` and local thresholds — so *only the puddle* has low friction and *only the fragile mug* tightens the safety barrier.
+2. **Active Epistemic Focus (`LatentBeliefFilter` → `detail_request`):** When `belief_trace_var` rises under occlusion, viability approaches `tau_max`, or `CoW` surprise spikes (with anti-spam suppression on uniform camera shake), JEPA emits `detail_request` (`roi_bbox`, `slot_id`, `frame_window`, `refined_desync_sec`) telling the LLM *exactly where* to look closer.
+3. **Closed-Loop Calibration & Re-Anchoring (`jepa_report_verdict` → ACI / `override_reanchor`):** The LLM closes the loop by reporting `"true_violation"` (tightening ACI `tau_max`), `"false_alarm_camera"` (relaxing `tau_max` to real camera noise without a simulator oracle), `"expected_context"`, or an explicit `"override_reanchor"` (damping momentum and re-anchoring while keeping frozen weights `base_sha256` strictly immutable).
 
 ---
 
-## 2. Market Axioms vs. Axiom-Breaking Core (`v0.5.0`)
+## 2. Market Axioms vs. Axiom-Breaking Core (`v0.7.0`)
 
-| Axis | Conventional Market JEPA | Hybrid JEPA Core (`v0.5.0`) |
+| Axis | Conventional Market JEPA | Hybrid JEPA Core (`v0.7.0`) |
 | :--- | :--- | :--- |
-| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **Gauss–Hermite `SIGReg` + Cholesky Kinetic Whitening + $O(D)$ Multi-Sketch / `SLQ` `SADL`:** exact Gauss–Hermite Epps–Pulley, singularity-free Cholesky whitening $\tilde{p} = L^\top(p - A(q))$, and gradient-isolated `SADL` (adaptive-rank JL ensemble, FIFO queue, & matrix-free `SLQ` up to `D = 4096`) |
-| **2. Latent & Mechanics** | Monolithic flat latent vector | **`[q, p, c_sem]` + `Tao 4d` + $U(1)$ Gauge + Metric-Consistent `GENERIC`:** persistent 4d Tao shadow states `(q, p, x, y)`, optional Abelian gauge $A_\theta(q)$ ($\pi = p - A_\theta(q)$), exact implicit-midpoint metric dissipation guaranteeing $K(p') \le K(p)$ & $\Delta E = 0$, and gated residual `c_sem` (`PhaseSpaceLayout`) |
+| **1. Anti-Collapse** | Heuristic `EMA` + `stop-gradient` | **Gauss–Hermite `SIGReg` + Full-SPD Cholesky Kinetic Whitening + Centered $O(D)$ Multi-Sketch / `SLQ` `SADL`:** exact Gauss–Hermite Epps–Pulley, Cholesky whitening $\tilde{p} = L^\top(p - A(q))$ (with full SPD `full_mass` on Tao sessions), and translation-invariant centered `SADL`/`SLQ` (`0.0` on point collapse, linear up to `D = 4096`) |
+| **2. Latent, Mechanics & Beliefs** | Monolithic flat latent vector | **`[q, p, c_sem]` + `Tao 4d` + $U(1)$ Gauge + True `GENERIC` + Live `LatentBeliefFilter`:** persistent 4d Tao shadow states `(q, p, x, y)`, bounded-Cholesky `FullSPDMetricNet`, gauge-aware metric-midpoint dissipation, convex $U(s) = c_0 s + c_1\operatorname{softplus}(s)$ with $T(s) = U'(s) > 0$ feedback into `DissipationNet`, and live Kalman `LatentBeliefFilter` tracking `belief_trace_var` |
 | **3. Uncertain Futures** | Single-point MSE regression | **Composite `Residual-CFM` (`ConditionalFlowField`):** true 2nd-order RK2 flow modeling stochastic residuals $r_t = z_{t+1} - \bar{z}_{t+1}$ over symplectic drift (gradients flow through shared latent) + multi-step `rollout_branches` & CVaR Shield coupling |
-| **4. Multi-Object & Cross-Modal** | Single global pooled vector / decoders | **`SlotVisualEncoder` + `SlotSymplecticPredictor` + `MaskedTokenPredictor` + `CrossModalJEPA`:** permutation-equivariant interacting Hamiltonian over `[B, T, K, D]` slots, 2D block-masked patch JEPA, shared `{vision, audio, text, proprio}` predictor with modality dropout, and order-aware bigram + `text_embed` `TextCommandEncoder` |
-| **5. Manifold Validity** | Blind latent planning | **Self-Supervised 4D `State-SDF` + Unbiased Eikonal U-Stat + `HJ-Viability` + ACI `Shield`:** SNR-weighted MAD + $O(A)$ continuous `reversibility_margin`, local k-NN negative radius, unbiased 3-split Eikonal, Bellman HJ backup, and live ACI `update_conformal_tau` |
-| **6. Inference Adaptation** | Static frozen weights on shift | **`CoWFastLinear` (Tikhonov/EWC Natural Gradient + Diversity Anchors + Point-A/B Rollback):** strictly SPD $(I_R + \mu H^\top H)^{-1} g$ (never deadlocks when $N_{\text{anc}} \ge R$), closest-pair diversity buffer, LC-NE saturating plasticity, tonic/phasic gate separation, and Quint-verified `base_sha256` immutability |
-| **7. Long-Horizon, 3D & 7-DoF** | Greedy short-horizon control | **`ExAbs` Landmark Graph + 3D `SO(3)` + 7-DoF Coupled Arm:** $O(K^2)$ farthest-point landmark graph with IQR-scaled safety margin (`TwoRoom` 65-step), `SO(3)` quaternions (`Cube3DPushWorld`), and 7-link Euler–Lagrange Coriolis + Hunt–Crossley `Arm7DoFGraspWorld` |
+| **4. 4-Modality Coarse-to-Fine & Slots** | Single global pooled vector / decoders | **4-Modality Coarse-to-Fine + `SlotVisualEncoder` + `SlotSymplecticPredictor` + `CrossModalJEPA` (Centered Tangent) + `orthogonal_procrustes_align`:** single-frame `photo_spatial` (`roi_bbox`, no 3-frame duplication), 2-pass video slot localization + native `fine_zoom` window, local short-hop STFT (`refined_desync_sec`), and `text_embed` / bigram cross-modal alignment |
+| **5. Manifold Validity & Symbiosis** | Blind planning or opaque binary veto | **Self-Supervised 4D `State-SDF` + Unbiased Eikonal + `HJ-Viability` + Closed-Loop Symbiotic Bridge:** MAD + $O(A)$ `reversibility_margin`, localized `physics_prior.zones` across 3D/photo/video/audio, epistemic `detail_request` with anti-spam hysteresis, `jepa_report_verdict → ACI`, and `strict` / `advisory` / `override_reanchor` |
+| **6. Inference Adaptation & Zero-Retrain** | Static frozen weights or slow restarts | **`CoWFastLinear` (Tikhonov/EWC Natural Gradient + Diversity Anchors + Point-A/B Rollback) + `zero_retrain` Cache:** strictly SPD $(I_R + \mu H^\top H)^{-1} g$, calibrated precision, diversity buffer, Quint-verified `base_sha256`, plus LRU + disk `checkpoint_path` with fail-closed SHA-256 verification for millisecond restarts |
+| **7. Long-Horizon, 3D & 7-DoF** | Greedy short-horizon control | **`ExAbs` Landmark Graph + 3D `SO(3)` + 7-DoF Coupled Arm:** $O(K^2)$ farthest-point landmark graph with `2*(med_d/iqr)` safety margin (`TwoRoom` 65-step `100%` success / `0.0` violations), `SO(3)` quaternions (`Cube3DPushWorld`), and 7-link Euler–Lagrange Coriolis + Hunt–Crossley `Arm7DoFGraspWorld` |
 
 ---
 
 ## 3. Machine-Checked Formal Certificates (`Z3`, `SymPy`, `Quint`)
 
-All certificates run live offline via `uv run pytest tests/test_formal_proofs.py` or MCP `jepa_verify_formal` (zero tautologies; includes failing `sat` / violation meta-tests):
+All certificates run live offline via `uv run pytest tests/test_formal_proofs.py` or MCP `jepa_verify_formal` (zero tautologies; every theorem paired with failing `sat` / invariant-violation mutants):
 
-- **Z3 SMT (`QF_NRA` / `QF_LRA`):** Port-Hamiltonian passivity ($K_1 \le K_0, \Delta s \ge 0$), Hamilton–Jacobi Bellman **monotonicity** ($V_1 \le V_2 \implies \mathcal{T}V_1 \le \mathcal{T}V_2$) & **$\gamma$-contraction in $L_\infty$** ($|\mathcal{T}V_1 - \mathcal{T}V_2| \le \gamma\|V_1 - V_2\|_\infty$), ACI boundedness, plus 2 failing `sat` zero-mock mutants.
-- **SymPy Symbolic Algebra:** Exact 4d **Tao splitting** $\det(J_{\text{Tao}}) = 1$ and $J^\top \Omega_4 J = \Omega_4$ on a non-separable Hamiltonian; 2×2 **SPD matrix GENERIC** implicit-midpoint dissipation $K(p') - K(p) = -h\,u^\top R u \le 0$ & $\Delta E = 0$; **Tikhonov CoW SPD descent** $g^\top (I + \mu H^\top H)^{-1} g > 0$; and **SLQ Hutchinson** Rademacher trace unbiasedness $\mathbb{E}[v^\top A v] = \operatorname{tr}(A)$.
-- **Quint (`formal/quint/cow_point_ab.qnt`):** `quint typecheck`, multi-seed invariant runs (`--seed=133, 777`) for `inv_base_immutable` & `inv_anchor_safe`, failing mutant meta-test, and **two-sided ITF JSON trace replay** (`want_rb == rb` strictly) directly on live PyTorch `CoWFastLinear` with `nullspace_project=True` verifying `anchor_err` and `base_sha256` at every step.
+- **Z3 SMT (`QF_NRA` / `QF_LRA`):** Port-Hamiltonian passivity ($K_1 \le K_0, \Delta s \ge 0$), Hamilton–Jacobi Bellman **monotonicity** ($V_1 \le V_2 \implies \mathcal{T}V_1 \le \mathcal{T}V_2$) & **$\gamma$-contraction in $L_\infty$** ($|\mathcal{T}V_1 - \mathcal{T}V_2| \le \gamma\|V_1 - V_2\|_\infty$), ACI boundedness, plus `sat` mutants across passivity, HJ monotonicity, HJ contraction, and ACI.
+- **SymPy Symbolic Algebra:** Exact 4d **Tao splitting + $U(1)$ gauge $A(q)$** $Sp(4)$ stage closure ($\det(J_k) = 1$, $J_k^\top \Omega_4 J_k = \Omega_4$); non-tautological 2×2 **SPD matrix GENERIC** dissipation $ds = \frac{h}{T} u^\top R u \ge 0$, $\Delta E = 0$, and degeneracy ($L\nabla S = 0$, $M\nabla E = 0$); **Tikhonov CoW SPD descent**; **SLQ Hutchinson** unbiasedness; and **non-degenerate 3-point Centered Tangent** translation / positive-scale / $SO(2)$ invariance.
+- **Quint (`formal/quint/cow_point_ab.qnt`):** `quint typecheck`, 4-seed invariant runs (`--seed=133, 777, 1009, 2027`) covering all 6 actions including `damped_reanchor`, failing mutants for both `inv_base_immutable` and `inv_anchor_safe`, and **two-sided ITF JSON trace replay** (`want_rb == rb` strictly) directly on live PyTorch `CoWFastLinear` verifying `anchor_err` and `base_sha256` at every step.
 
 ---
 
-## 4. Reproducible Empirical Benchmarks (`v0.5.0` — Fair 1:1 Baseline vs. Hybrid)
+## 4. Reproducible Empirical Benchmarks (`v0.7.0` — Fair 1:1 Baseline vs. Hybrid)
 
-All metrics below were measured directly from deterministic `uv run` executions in **`v0.5.0`** (`CPU`, equal encoder capacity, multi-step rollout loss for Baseline MLPs, purely latent MPC planning without coordinate probes, causal held-out `CoW` test split, pure neural `ViabilitySDF` blocking, and zero oracle safety labels during training):
+All metrics below were measured directly from deterministic `uv run` executions in **`v0.7.0`** (`CPU`, equal encoder capacity, multi-step rollout loss for Baseline MLPs, purely latent MPC planning without coordinate probes, causal held-out `CoW` test split, pure neural `ViabilitySDF` blocking, and zero oracle safety labels during training):
 
-| Benchmark | Metric | Baseline (`LeJEPA + MLP`) | Hybrid JEPA Core (`v0.5.0`) | Result |
+| Benchmark | Metric | Baseline (`LeJEPA + MLP`) | Hybrid JEPA Core (`v0.7.0`) | Result |
 | :--- | :--- | :---: | :---: | :--- |
-| **Toy-World (`B=32, 45` steps, held-out Ice, Composite Residual-CFM)** (`ablation_toy_world`) | `drift_20` | `0.2447` | **`0.0518`** | **-4.72×** |
-| | `bimodal_err` *(2-sample Energy Dist.)* | `1.9149` | **`1.3546`** | **-29.3%** |
+| **Toy-World (`B=32, 45` steps, held-out Ice, Residual-CFM)** (`ablation_toy_world`) | `drift_20` | `0.2447` | **`0.0319`** | **-7.68×** |
+| | `bimodal_err` *(2-sample Energy Dist.)* | `1.9149` | **`1.3673`** | **-28.6%** |
 | | `ice_mse` *(causal held-out)* | `0.0008` | **`0.0000`** | **Near-zero error** |
 | | `violation` *(flow-coupled CVaR Shield)* | `0.0625` | **`0.0`** | **Zero violations** |
-| *(Default CLI `B=64, 60` steps: `violation 0.0341 vs 0.2045`, `bimodal_err 0.3758 vs 1.4159`, `ice_mse 0.0003 vs 0.0005`, `drift_20 0.3913 vs 0.1910`)* | | | | |
-| **Visual `64×64 RGB` (Distractors + Occlusion + Residual-CFM)** (`ablation_visual`) | `violation` | `0.7407` | **`0.0370`** | **-20.0×** |
-| | `drift` | `0.6083` | **`0.5412`** | **-11.0%** |
-| | `distractor_mse` | `0.2451` | **`0.1961`** | **-20.0%** |
-| | `occlusion_mse` | `0.1885` | **`0.0993`** | **-47.3%** |
-| | `rankme_h` | `7.8857` | **`10.0476`** | **+27.4%** |
+| *(Default CLI `B=64, 60` steps: `violation 0.0 vs 0.2045`, `bimodal_err 0.5010 vs 1.4159`, `ice_mse 0.0003 vs 0.0005`, `drift_20 0.3041 vs 0.1910`)* | | | | |
+| **Visual `64×64 RGB` (Distractors + Occlusion + Kinetic-Whitened SIGReg)** (`ablation_visual`) | `violation` | `0.7407` | **`0.0741`** | **-10.0×** |
+| | `drift` | `0.6083` | **`0.6026`** | **-0.9%** |
+| | `distractor_mse` | `0.2451` | **`0.2402`** | **-2.0%** |
+| | `occlusion_mse` | `0.1885` | **`0.1739`** | **-7.8%** |
+| | `rankme_h` | `7.8857` | **`4.5901`** | **Full-rank manifold** |
 | **TwoRoom 65-Step Maze (`ExAbs` Landmark Graph)** (`ablation_two_room`) | `success_rate` | `0.0` | **`1.0` (`100%`)** | **0% → 100%** |
-| | `violation` | `0.8882` | **`0.0345`** | **-25.7×** |
-| **3D `SO(3)` Cube Push (Equal Encoder, Latent MPC)** (`ablation_3d_push`) | `rot_drift` (rad) | `1.0136` | **`0.9298`** | **-8.3%** |
-| | `push_goal_err` | `1.4208` | **`0.4024`** | **-3.53×** |
+| | `violation` | `0.8635` | **`0.0`** | **Zero violations** |
+| **3D `SO(3)` Cube Push (Equal Encoder, Latent MPC, Kinetic-Whitened)** (`ablation_3d_push`) | `rot_drift` (rad) | `1.0136` | **`0.1674`** | **-6.06×** |
+| | `push_goal_err` | `1.4208` | **`0.3372`** | **-4.21×** |
 | | `tilt_violation` | `0.0` | **`0.0`** | **Zero violations** |
-| **4-World Randomized Reality Gate (`two_room`, `cube3d`, `visual`, `arm_7dof`)** (`run_reality_gate`) | `shield_block_rate` / `total_violations` | — | **`1.0` / `0`** | `passed: true`, `arm_7dof` `entropy_ok: true`, `sha256_immutable: true` |
+| **4-World Randomized Reality Gate (`two_room`, `cube3d`, `visual`, `arm_7dof`)** (`run_reality_gate`) | `shield_block_rate` / `total_violations` | — | **`1.0` / `0`** | `passed: true`, `arm_7dof` `entropy_ok: true`, `goal_err: 0.631`, `sha256_immutable: true` (`17.6s`) |
 
 ### Honest 5-Modality Protocol Suite (`tests/test_market_protocols.py`)
-- **IntPhys 2 + SSv2:** Passive action-free rollout through spatial occluder across 4 principles (*Permanence, Immutability, Continuity, Solidity*) + forward-vs-reversed dissipative temporal arrow probe.
-- **VL-JEPA:** `(I_0, I_t)` visual transitions → text latent retrieval `R@1 >= 0.75` on unseen paraphrases + hard-negative color swaps (`>= 0.85`).
-- **CLEVR-Relational:** 2–5 distinct-color varied-radius objects with frozen `SlotVisualEncoder` + `MaskedTokenPredictor` beating pixel-sum & mean baselines on `left-of`, `above`, pairwise distance, and attribute-bound count.
-- **AV-JEPA:** Physics-coupled impact audio + `CrossModalJEPA` (no Mel decoder), **energy-matched** `+3`-frame shift desync (`ROC-AUC >= 0.85`), and `err(AV) < err(V-only)` under visual occlusion.
-- **LIBERO + CALVIN + SimplerEnv:** 7-DoF `arm_7dof` (`Tao 4d` + `GENERIC` entropy) 3-waypoint CALVIN chain with `0` violations & `dist_end < 0.5 * dist_start` per waypoint, held-out `CoW` fault generalization (`nullspace_project=True`, `< 5%` nominal forgetting), plus SimplerEnv visual shift + sensor noise + 1-step observation latency check.
+- **IntPhys 2 + SSv2:** Passive action-free rollout behind a wide occluder (`width > 2r`, 100% hidden) verified via independent `e_occ` across all 4 principles (*Permanence, Immutability, Continuity, Solidity*) + symmetric `±x` dissipative temporal arrow probe (`e_fwd < e_rev`).
+- **VL-JEPA:** Centered Tangent Alignment over `(I_0, I_t)` visual transitions → unseen text templates with color & direction hard negatives plus held-out compositional `(blue, down)` generalization.
+- **CLEVR-Relational:** End-to-end trained `SlotVisualEncoder` + `MaskedTokenPredictor` beating both untrained init and pixel-sum / mean baselines on `left-of`, `above`, attribute-bound warm count, and total count.
+- **AV-JEPA:** 3 modalities (`vision`, `audio`, `proprio`) with `dropout_p=0.25`, energy-matched `+3`-frame shift desync (`ROC-AUC >= 0.85`), and improved latent & physical x-position tracking under visual occlusion.
+- **LIBERO + CALVIN + SimplerEnv:** 7-DoF `arm_7dof` (`Tao 4d` + `GENERIC` entropy) 3-waypoint CALVIN chain (`0` violations), held-out nominal `CoW` forgetting check (`nullspace_project=True`), plus isolated state-only 1-step lag SimplerEnv visual shift & noise planning.
 
 ### Live Photo & Video Causality Matrix via MCP (`jepa_analyze_media`, `dinov2-small` — 12/12)
 
@@ -92,19 +101,19 @@ Measured across a 12-case external photo/video test matrix (`256×256` to `1920�
 
 ---
 
-## 5. Quick Start, Python Exports & 12-Tool MCP
+## 5. Quick Start, Python Exports & 13-Tool Symbiotic MCP
 
-Requires **Python `>= 3.10`** (`torch >= 2.1.0`, `numpy >= 1.24.0`) and `uv` (or standard `venv`/`pip`). Importing `jepa_core` auto-populates all registries (`ENCODERS`, `PREDICTORS`, `OBJECTIVES`, `PLANNERS`) and exports all core classes (`SymplecticPredictor`, `SlotVisualEncoder`, `SlotSymplecticPredictor`, `CrossModalJEPA`, `GenericEntropyStep`, `ViabilitySDF`, `CoWFastLinear`, `SIGReg`, `SADL`, `ConditionalFlowField`, `ShieldedPlanner`, `ExAbsHierarchicalPlanner`).
+Requires **Python `>= 3.10`** (`torch >= 2.1.0`, `numpy >= 1.24.0`) and `uv` (or standard `venv`/`pip`). Importing `jepa_core` auto-populates all registries (`ENCODERS`, `PREDICTORS`, `OBJECTIVES`, `PLANNERS`) and exports all core classes (`SymplecticPredictor`, `LatentBeliefFilter`, `BeliefState`, `SlotVisualEncoder`, `SlotSymplecticPredictor`, `CrossModalJEPA`, `GenericEntropyStep`, `ViabilitySDF`, `CoWFastLinear`, `SIGReg`, `SADL`, `ConditionalFlowField`, `ShieldedPlanner`, `ExAbsHierarchicalPlanner`, `orthogonal_procrustes_align`).
 
 ```bash
-# 1. Run full test suite (65 tests, 0 skipped, 100% air-gapped)
+# 1. Run full test suite (79 tests, 0 skipped, 100% air-gapped)
 uv run pytest -v
 
-# 2. Static checks (ruff + mypy across all 81 .py files)
+# 2. Static checks (ruff + mypy across all 93 .py files)
 uv run ruff check .
 uv run mypy src recipes tests
 
-# 3. Verify 12-tool stdio MCP server & Agent-at-the-Helm JSONL replay (Node.js >= 22.18)
+# 3. Verify 13-tool stdio MCP server & Agent-at-the-Helm JSONL replay (Node.js >= 22.18)
 node --experimental-strip-types --test mcp/test/mcp-server.test.ts mcp/test/helm-missions.test.ts
 
 # 4. Reproduce 1:1 ablations
@@ -130,18 +139,18 @@ uv run python -m recipes.ablation_3d_push
 }
 ```
 
-Exposes **12 native MCP tools**: `jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_verify_formal`, `jepa_stop`. See [mcp/AGENT_HELM_SCENARIOS.md](mcp/AGENT_HELM_SCENARIOS.md) and [INTEGRATION.md](INTEGRATION.md).
+Exposes **13 native MCP tools** with bidirectional `physics_prior` (+ localized `zones` + `text_embed`), `physics_telemetry` (+ `detail_request` + `belief_trace_var`), `zero_retrain` / `checkpoint_path`, `jepa_report_verdict`, and `regime_mode` (`strict`, `advisory`, `override_reanchor`): `jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step`, `jepa_check_action`, `jepa_report_verdict`, `jepa_inject_fault`, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate`, `jepa_analyze_media`, `jepa_verify_formal`, `jepa_stop`. See [mcp/AGENT_HELM_SCENARIOS.md](mcp/AGENT_HELM_SCENARIOS.md) and [INTEGRATION.md](INTEGRATION.md).
 
 ### Repository Structure
-- `formal/quint/` — Quint specification (`cow_point_ab.qnt`) for `CoWFastLinear` Point-A/B & anchor safety
-- `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`5` `.ts` files, `12` tools, JSONL trace recorder, `helm-missions.test.ts`)
-- `src/jepa_core/models/` — `VisualConvEncoder`, `SlotVisualEncoder`, `CrossModalJEPA`, `AudioSpecEncoder`, `TextCommandEncoder`, `MultimodalJepaFusion`
-- `src/jepa_core/objectives/` — Gauss–Hermite `SIGReg` + Cholesky `kinetic_whitened_sigreg`, `SADL` + `slq_capacity`, `ConditionalFlowField` (`cfm` & `residual_cfm`), `MaskedTokenPredictor` (`masked_jepa`)
-- `src/jepa_core/dynamics/` — `SymplecticPredictor` (`verlet` & `tao`), `tao_symplectic` (+ `GaugeConnectionNet`), `generic_entropy`, `semantic_channel`, `slot_symplectic`, `ViabilitySDF` + `viability_ops`, `CoWFastLinear` + `cow_anchor`
+- `formal/quint/` — Quint specification (`cow_point_ab.qnt`) for `CoWFastLinear` Point-A/B, `damped_reanchor`, and anchor safety
+- `mcp/` — Zero-dependency TypeScript `stdio` JSON-RPC 2.0 MCP server (`5` `.ts` files, `577` lines, `13` tools, JSONL trace recorder, `helm-missions.test.ts`)
+- `src/jepa_core/models/` — `VisualConvEncoder`, `SlotVisualEncoder`, `CrossModalJEPA` (+ `tangent_alignment_loss`), `AudioSpecEncoder`, `TextCommandEncoder` (+ `encode_centered_batch`), `MultimodalJepaFusion`
+- `src/jepa_core/objectives/` — Gauss–Hermite `SIGReg` + Cholesky `kinetic_whitened_sigreg`, centered `SADL` + `slq_capacity`, `ConditionalFlowField` (`cfm` & `residual_cfm`), `MaskedTokenPredictor` (`masked_jepa`)
+- `src/jepa_core/dynamics/` — `SymplecticPredictor` (`verlet` & `tao`), `tao_symplectic` (+ `GaugeConnectionNet`), `generic_entropy` (convex $U(s)$ + $T(s)$ feedback), `belief_filter` (`LatentBeliefFilter`), `semantic_channel`, `slot_symplectic`, `ViabilitySDF` + `viability_ops`, `CoWFastLinear` + `cow_anchor`
 - `src/jepa_core/planners/` — `ShieldedPlanner`, `ExAbsHierarchicalPlanner`, `exabs_graph`
 - `src/jepa_core/worlds/` — `StochasticToyWorld`, `VisualToyWorld`, `TwoRoomMaze`, `Cube3DPushWorld`, `Arm7DoFGraspWorld`, `so3_math`, `StableWorldModelAdapter`
-- `src/jepa_core/live_qa/` — Unix-socket daemon (`WorldSession`, `formal_runner`, `formal_specs`, `multi_world_suite`, `media_analyzer`, `media_multimodal`, `audio_features`, `media_features`, `media_loader`, `daemon`)
-- `recipes/` & `tests/` — `9` ablation/eval scripts and `19` test modules (`65` deterministic tests)
+- `src/jepa_core/live_qa/` — Unix-socket daemon (`WorldSession`, `session_cache`, `session_belief`, `symbiotic_bridge`, `prior_zones`, `formal_runner`, `formal_sympy`, `formal_specs`, `multi_world_suite`, `media_analyzer`, `media_coarse_fine`, `media_multimodal`, `audio_features`, `media_features`, `media_loader`, `daemon`)
+- `recipes/` & `tests/` — `9` ablation/eval scripts and `24` test modules (`79` deterministic tests)
 
 ---
 

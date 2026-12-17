@@ -95,11 +95,7 @@ def symp_step_mech(b: SessionBundle, zn: torch.Tensor, act: torch.Tensor, c_sem:
         return b.symp.step(torch.cat([zn, ce], dim=-1), act)[..., :lat]
     return b.symp.step(zn, act)
 
-def select_safe_action(
-    zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float, last_err: float,  # noqa: E501
-    z_goal: torch.Tensor | None = None, goal_xyz: list[float] | None = None, goal_q: list[float] | None = None,  # noqa: E501
-    c_sem: torch.Tensor | None = None, tau_override: float | None = None,
-) -> torch.Tensor:
+def select_safe_action(zt: torch.Tensor, b: SessionBundle, goal_xy: list[float] | None, goal_yaw: float, last_err: float, z_goal: torch.Tensor | None = None, goal_xyz: list[float] | None = None, goal_q: list[float] | None = None, c_sem: torch.Tensor | None = None, tau_override: float | None = None) -> torch.Tensor:  # noqa: E501
     """Pure latent shielded MPC scaled by action_bound & dt with lexicographic barrier fallback."""
     dev, ab, lat, q_dim = zt.device, b.action_bound, 2 * b.symp.q_dim, b.symp.q_dim
     tau_eff = b.tau_max if tau_override is None else tau_override
@@ -116,8 +112,7 @@ def select_safe_action(
         err = (zn[:, :q_dim] - zg[:, :q_dim]).norm(dim=-1) + 0.25 * (zn - zg).norm(dim=-1)
         safe = ViabilitySDF.is_safe(wm, tau_eff)
         near_min = wm <= wm.min() + 0.05 * (wm.max() - wm.min()).clamp_min(1e-3)
-        pool = safe if safe.any() else near_min
-        return cands[err.masked_fill(~pool, float("inf")).argmin()].unsqueeze(0)
+        return cands[err.masked_fill(~(safe if safe.any() else near_min), float("inf")).argmin()].unsqueeze(0)  # noqa: E501
     a_seq = torch.zeros(1, horizon, b.act_dim, device=dev, requires_grad=True)
     a_opt, zt_d, zg_d = torch.optim.Adam([a_seq], lr=0.14 * ab), zt.detach(), zg.detach()
     z_in = torch.cat([zt_d, c_sem], -1) if (c_sem is not None and b.symp.sem is not None) else zt_d

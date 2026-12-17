@@ -42,7 +42,7 @@ def project_nullspace_grad(
     hf, gf = h_anc.detach().float(), g_b.detach().float()
     n, r = hf.size(0), gf.size(0)
     if mu is None:
-        # Smooth nullspace-to-EWC blend across n == r (exact nullspace for n < r, smooth EWC for n >= r)
+        # Smooth nullspace-to-EWC blend across n == r (nullspace n < r, smooth EWC n >= r)
         deficit = max(0.0, float(r - n)) / max(1.0, float(r))
         mu_eff = (0.5 / max(1, n)) + 2e5 * (deficit * deficit)
     else:
