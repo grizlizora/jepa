@@ -12,14 +12,16 @@ from typing import Any
 from jepa_core.live_qa.formal_runner import run_formal_checks
 from jepa_core.live_qa.media_analyzer import analyze_media
 from jepa_core.live_qa.multi_world_suite import run_multi_world_suite, run_reality_gate
+from jepa_core.live_qa.stream_engine import LiveStreamEngine, dispatch_stream
 from jepa_core.live_qa.world_session import WorldSession
 
 
 class DaemonState:
-    """Mutable holder for active WorldSession and server stop flag."""
+    """Mutable holder for active WorldSession, LiveStreamEngine and server stop flag."""
 
     def __init__(self) -> None:
         self.session: WorldSession | None = None
+        self.stream: LiveStreamEngine | None = None
         self.should_stop = False
 
 
@@ -44,8 +46,13 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
             )
             return {"ok": True, "cmd": cmd, "data": state.session.status()}
         if norm == "stop":
+            if state.stream is not None:
+                state.stream.stop()
+                state.stream = None
             state.should_stop = True
             return {"ok": True, "cmd": cmd, "data": {"stopped": True}}
+        if norm == "stream":
+            return {"ok": True, "cmd": cmd, "data": dispatch_stream(state, args)}
         if norm == "suite":
             return {"ok": True, "cmd": cmd, "data": run_multi_world_suite(offline=bool(args.get("offline", True)), prefer_device=args.get("device", "cpu"))}  # noqa: E501
         if norm == "reality-gate":
@@ -67,10 +74,8 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
         if norm == "report-verdict":
             return {"ok": True, "cmd": cmd, "data": sess.report_verdict("" if args.get("verdict") is None else str(args["verdict"]))}  # noqa: E501
         if norm == "plan-step":
-            gxy = f_opt("goal_xy") or f_opt("goalXy")
-            yaw = float(args.get("goal_yaw", args.get("goalYaw", 0.65)))
-            res_p = sess.plan_step(gxy, yaw, int(args.get("steps", 5)), f_opt("goal_xyz"), f_opt("goal_q"), physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"), llm_verdict=args.get("llm_verdict"), text_embed=f_opt("text_embed"))  # noqa: E501
-            return {"ok": True, "cmd": cmd, "data": res_p}
+            gxy, yaw = f_opt("goal_xy") or f_opt("goalXy"), float(args.get("goal_yaw", args.get("goalYaw", 0.65)))  # noqa: E501
+            return {"ok": True, "cmd": cmd, "data": sess.plan_step(gxy, yaw, int(args.get("steps", 5)), f_opt("goal_xyz"), f_opt("goal_q"), physics_prior=args.get("physics_prior"), regime_mode=args.get("regime_mode"), llm_verdict=args.get("llm_verdict"), text_embed=f_opt("text_embed"))}  # noqa: E501
         if norm == "raw-action":
             raw = args.get("action", [1.0, 0.0])
             act = [float(v) for v in (json.loads(raw) if isinstance(raw, str) else raw)]
@@ -78,22 +83,16 @@ def dispatch_command(state: DaemonState, req: dict[str, Any]) -> dict[str, Any]:
         if norm == "fault":
             fid = args.get("id")
             return {"ok": True, "cmd": cmd, "data": sess.fault(str(args.get("action", "apply")), None if fid is None else str(fid))}  # noqa: E501
-        if norm == "snapshot":
-            return {"ok": True, "cmd": cmd, "data": sess.snapshot()}
-        if norm == "rollback":
-            return {"ok": True, "cmd": cmd, "data": sess.rollback()}
+        if norm in ("snapshot", "rollback"):
+            return {"ok": True, "cmd": cmd, "data": sess.snapshot() if norm == "snapshot" else sess.rollback()}  # noqa: E501
         return {"ok": False, "cmd": cmd, "error": f"UNKNOWN_COMMAND:{cmd}"}
     except Exception as exc:
         return {"ok": False, "cmd": cmd, "error": str(exc)}
 
-
 class LiveQaDaemon:
     """Line-delimited JSON Unix-domain socket daemon for JEPA Live QA."""
-
     def __init__(self, sock_path: str | Path) -> None:
-        self.sock_path = Path(sock_path)
-        self.state = DaemonState()
-
+        self.sock_path, self.state = Path(sock_path), DaemonState()
     def serve(self) -> None:
         self.sock_path.parent.mkdir(parents=True, exist_ok=True)
         if self.sock_path.exists():
@@ -116,20 +115,19 @@ class LiveQaDaemon:
                         req = json.loads(line)
                     except json.JSONDecodeError:
                         req = {}
-                    rep = dispatch_command(self.state, req)
-                    conn.sendall((json.dumps(rep) + "\n").encode("utf-8"))
+                    conn.sendall((json.dumps(dispatch_command(self.state, req)) + "\n").encode("utf-8"))  # noqa: E501
         finally:
+            if self.state.stream is not None:
+                self.state.stream.stop()
+                self.state.stream = None
             srv.close()
             if self.sock_path.exists():
                 os.unlink(self.sock_path)
 
-
 def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="jepa-live-qa-daemon")
     parser.add_argument("--sock", required=True, help="Unix socket path")
-    ns = parser.parse_args(argv)
-    LiveQaDaemon(ns.sock).serve()
-
+    LiveQaDaemon(parser.parse_args(argv).sock).serve()
 
 if __name__ == "__main__":
     main()

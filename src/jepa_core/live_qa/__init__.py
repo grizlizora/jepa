@@ -11,6 +11,7 @@ from jepa_core.live_qa.daemon import LiveQaDaemon, dispatch_command
 from jepa_core.live_qa.formal_runner import run_formal_checks
 from jepa_core.live_qa.media_analyzer import analyze_media
 from jepa_core.live_qa.multi_world_suite import run_multi_world_suite, run_reality_gate
+from jepa_core.live_qa.stream_engine import LiveStreamEngine
 from jepa_core.live_qa.world_session import FAULT_IDS, WORLD_NAMES, WorldSession
 
 __all__ = [
@@ -18,6 +19,7 @@ __all__ = [
     "WORLD_NAMES",
     "AudioSpecEncoder",
     "LiveQaDaemon",
+    "LiveStreamEngine",
     "MultimodalJepaFusion",
     "TextCommandEncoder",
     "WorldSession",

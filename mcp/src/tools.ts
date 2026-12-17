@@ -1,15 +1,10 @@
 // SPDX-License-Identifier: MIT
-export interface McpToolSpec {
-  readonly name: string;
-  readonly description: string;
-  readonly inputSchema: Record<string, unknown>;
-}
-export interface MappedDaemonCall {
-  readonly cmd: string;
-  readonly args: Record<string, unknown>;
-}
+export interface McpToolSpec { readonly name: string; readonly description: string; readonly inputSchema: Record<string, unknown>; }
+export interface MappedDaemonCall { readonly cmd: string; readonly args: Record<string, unknown>; }
 const REGIMES = new Set(['strict', 'advisory', 'override_reanchor']);
 const VERDICTS = new Set(['true_violation', 'false_alarm_camera', 'expected_context']);
+const STREAM_ACTIONS = new Set(['start', 'poll', 'push', 'stop']);
+const STREAM_SOURCES = new Set(['watch_file', 'watch_dir', 'push_buffer', 'camera']);
 const numArr = (desc: string): Record<string, unknown> => ({ type: 'array', items: { type: 'number' }, description: desc });
 const ZONE_SCHEMA: Record<string, unknown> = {
   type: 'object',
@@ -25,14 +20,8 @@ const PRIOR_SCHEMA: Record<string, unknown> = {
   oneOf: [{ type: 'string' }, { type: 'object', properties: { friction: { type: 'number' }, mass_scale: { type: 'number' }, restitution: { type: 'number' }, fragility: { type: 'number' }, region: { type: 'string' }, zones: { type: 'array', items: ZONE_SCHEMA } }, additionalProperties: false }],
   description: 'Optional semantic physical prior (natural language or dict, with optional localized zones) encoded into c_sem.',
 };
-const REGIME_SCHEMA: Record<string, unknown> = {
-  type: 'string', enum: ['strict', 'advisory', 'override_reanchor'],
-  description: 'Execution regime: strict (fail-closed), advisory (warn only), or override_reanchor (damped re-anchor).',
-};
-const VERDICT_SCHEMA: Record<string, unknown> = {
-  type: 'string', enum: ['true_violation', 'false_alarm_camera', 'expected_context'],
-  description: 'Closed-loop LLM verdict updating ACI tau_max (true_violation tightens, false_alarm_camera relaxes).',
-};
+const REGIME_SCHEMA: Record<string, unknown> = { type: 'string', enum: ['strict', 'advisory', 'override_reanchor'], description: 'Execution regime: strict (fail-closed), advisory (warn only), or override_reanchor (damped re-anchor).' };
+const VERDICT_SCHEMA: Record<string, unknown> = { type: 'string', enum: ['true_violation', 'false_alarm_camera', 'expected_context'], description: 'Closed-loop LLM verdict updating ACI tau_max (true_violation tightens, false_alarm_camera relaxes).' };
 
 export const JEPA_TOOLS: readonly McpToolSpec[] = [
   {
@@ -64,21 +53,9 @@ export const JEPA_TOOLS: readonly McpToolSpec[] = [
       },
     },
   },
-  {
-    name: 'jepa_check_action',
-    description: 'Probe a raw continuous action through ViabilitySDF Shield (strict, advisory, or override_reanchor) with optional llm_verdict.',
-    inputSchema: { type: 'object', properties: { action: numArr('Raw continuous action vector'), physics_prior: PRIOR_SCHEMA, regime_mode: REGIME_SCHEMA, llm_verdict: VERDICT_SCHEMA }, required: ['action'] },
-  },
-  {
-    name: 'jepa_report_verdict',
-    description: 'Report closed-loop LLM commander verdict (true_violation, false_alarm_camera, expected_context) to calibrate ACI tau_max.',
-    inputSchema: { type: 'object', properties: { verdict: VERDICT_SCHEMA }, required: ['verdict'] },
-  },
-  {
-    name: 'jepa_inject_fault',
-    description: 'Apply or clear a physics fault (FRICTION_SHIFT, OCCLUSION, IMPULSE_NOISE, DOOR_SHIFT).',
-    inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['apply', 'clear'] }, id: { type: 'string', enum: ['FRICTION_SHIFT', 'OCCLUSION', 'IMPULSE_NOISE', 'DOOR_SHIFT'] } }, required: ['action'] },
-  },
+  { name: 'jepa_check_action', description: 'Probe a raw continuous action through ViabilitySDF Shield (strict, advisory, or override_reanchor) with optional llm_verdict.', inputSchema: { type: 'object', properties: { action: numArr('Raw continuous action vector'), physics_prior: PRIOR_SCHEMA, regime_mode: REGIME_SCHEMA, llm_verdict: VERDICT_SCHEMA }, required: ['action'] } },
+  { name: 'jepa_report_verdict', description: 'Report closed-loop LLM commander verdict (true_violation, false_alarm_camera, expected_context) to calibrate ACI tau_max.', inputSchema: { type: 'object', properties: { verdict: VERDICT_SCHEMA }, required: ['verdict'] } },
+  { name: 'jepa_inject_fault', description: 'Apply or clear a physics fault (FRICTION_SHIFT, OCCLUSION, IMPULSE_NOISE, DOOR_SHIFT).', inputSchema: { type: 'object', properties: { action: { type: 'string', enum: ['apply', 'clear'] }, id: { type: 'string', enum: ['FRICTION_SHIFT', 'OCCLUSION', 'IMPULSE_NOISE', 'DOOR_SHIFT'] } }, required: ['action'] } },
   { name: 'jepa_snapshot', description: 'Take a Point-A snapshot of CoW fast weights and record frozen base_sha256 + physics_telemetry.', inputSchema: { type: 'object', properties: {} } },
   { name: 'jepa_rollback', description: 'Roll back CoW fast weights to the last Point-A snapshot and verify base_sha256 + physics_telemetry.', inputSchema: { type: 'object', properties: {} } },
   { name: 'jepa_reality_gate', description: 'Run the multi-world randomized Reality Gate stress suite.', inputSchema: { type: 'object', properties: { offline: { type: 'boolean' }, device: { type: 'string' } } } },
@@ -98,10 +75,22 @@ export const JEPA_TOOLS: readonly McpToolSpec[] = [
     },
   },
   {
-    name: 'jepa_verify_formal',
-    description: 'Run live machine-checked Z3 SMT, SymPy symbolic, and Quint (+ ITF replay) formal proof certificates.',
-    inputSchema: { type: 'object', properties: { checks: { type: 'array', items: { type: 'string', enum: ['z3', 'sympy', 'quint'] } } } },
+    name: 'jepa_stream',
+    description: 'Continuous latest-frame-wins visual stream (watch_file, watch_dir, push_buffer, camera) with background belief/slot tracking and <1 ms poll.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        action: { type: 'string', enum: ['start', 'poll', 'push', 'stop'] },
+        source: { type: 'string', enum: ['watch_file', 'watch_dir', 'push_buffer', 'camera'] },
+        target: { type: 'string' }, path: { type: 'string' }, physics_prior: PRIOR_SCHEMA,
+        text_embed: numArr('Optional LLM text embedding vector'),
+        backbone: { type: 'string', enum: ['auto', 'dinov2', 'visual_conv'] },
+        offline: { type: 'boolean' }, device: { type: 'string' },
+      },
+      required: ['action'],
+    },
   },
+  { name: 'jepa_verify_formal', description: 'Run live machine-checked Z3 SMT, SymPy symbolic, and Quint (+ ITF replay) formal proof certificates.', inputSchema: { type: 'object', properties: { checks: { type: 'array', items: { type: 'string', enum: ['z3', 'sympy', 'quint'] } } } } },
   { name: 'jepa_stop', description: 'Shut down the live JEPA QA Python daemon cleanly.', inputSchema: { type: 'object', properties: {} } },
 ];
 
@@ -110,7 +99,7 @@ const TOOL_CMD: Readonly<Record<string, string>> = {
   jepa_plan_step: 'plan-step', jepa_check_action: 'raw-action', jepa_report_verdict: 'report-verdict',
   jepa_inject_fault: 'fault', jepa_snapshot: 'snapshot', jepa_rollback: 'rollback',
   jepa_reality_gate: 'reality-gate', jepa_analyze_media: 'analyze-media',
-  jepa_verify_formal: 'verify-formal', jepa_stop: 'stop',
+  jepa_stream: 'stream', jepa_verify_formal: 'verify-formal', jepa_stop: 'stop',
 };
 
 function isValidPrior(p: unknown): boolean {
@@ -131,5 +120,12 @@ export function mapToolCall(name: string, rawArgs: Record<string, unknown> = {})
   if (name === 'jepa_analyze_media' && !Array.isArray(rawArgs['paths'])) throw new Error('INVALID_ARG:paths');
   if (name === 'jepa_inject_fault' && rawArgs['action'] !== 'apply' && rawArgs['action'] !== 'clear') throw new Error('INVALID_ARG:action');
   if (name === 'jepa_inject_fault' && rawArgs['action'] === 'apply' && (typeof rawArgs['id'] !== 'string' || rawArgs['id'].length === 0)) throw new Error('INVALID_ARG:id');
+  if (name === 'jepa_stream') {
+    const act = rawArgs['action'], src = rawArgs['source'];
+    if (typeof act !== 'string' || !STREAM_ACTIONS.has(act)) throw new Error('INVALID_ARG:action');
+    if (act === 'start' && (typeof src !== 'string' || !STREAM_SOURCES.has(src))) throw new Error('INVALID_ARG:source');
+    if (act === 'start' && src !== 'push_buffer' && (typeof rawArgs['target'] !== 'string' || rawArgs['target'].trim().length === 0)) throw new Error('INVALID_ARG:target');
+    if (act === 'push' && (typeof rawArgs['path'] !== 'string' || rawArgs['path'].trim().length === 0)) throw new Error('INVALID_ARG:path');
+  }
   return { cmd, args: rawArgs };
 }

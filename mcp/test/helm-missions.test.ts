@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 import { spawn } from 'node:child_process';
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { describe, it } from 'node:test';
 import { dirname, resolve } from 'node:path';
@@ -76,7 +76,15 @@ describe('Agent-at-the-Helm deterministic MCP replay & JSONL trace recorder', ()
       assert.equal(arm['violations'], 0);
       assert.ok((arm['entropy_s'] as number) >= 0 && (arm['last_ds'] as number) >= 0);
 
-      // Mission 4: Live formal certificate
+      // Mission 4: Continuous visual stream (push_buffer) + live formal certificate
+      const stDir = `/tmp/jmcp-helm-stream-${process.pid}`;
+      mkdirSync(stDir, { recursive: true });
+      const stPpm = resolve(stDir, 'f0.ppm');
+      writeFileSync(stPpm, Buffer.concat([Buffer.from('P6\n16 16\n255\n', 'ascii'), Buffer.alloc(16 * 16 * 3, 40)]));
+      assert.equal(parseData(await call('jepa_stream', { action: 'start', source: 'push_buffer', backbone: 'visual_conv', offline: true }))['running'], true);
+      assert.equal(parseData(await call('jepa_stream', { action: 'push', path: stPpm }))['pushed_seq'], 1);
+      assert.equal(parseData(await call('jepa_stream', { action: 'stop' }))['running'], false);
+      rmSync(stDir, { recursive: true, force: true });
       assert.equal(parseData(await call('jepa_verify_formal', { checks: ['z3', 'sympy'] }))['passed'], true);
       assert.equal(parseData(await call('jepa_stop'))['stopped'], true);
     } finally {

@@ -52,8 +52,8 @@ function writeSyntheticWav(path: string, sr = 8000): void {
   writeFileSync(path, Buffer.concat([hdr, data]));
 }
 
-describe('jepa-live-qa stdio MCP server (v0.8.0)', () => {
-  it('verifies 13 tools, verdicts, detail_request, zero_retrain, text_embed, formal & multimodal', async () => {
+describe('jepa-live-qa stdio MCP server (v0.9.0)', () => {
+  it('verifies 14 tools, jepa_stream, verdicts, detail_request, zero_retrain, formal & multimodal', async () => {
     const mediaDir = `/tmp/jmcp-frames-${process.pid}`;
     const wavPath = resolve(mediaDir, 'burst.wav');
     writeSyntheticPpmFrames(mediaDir, 8, 5);
@@ -80,19 +80,23 @@ describe('jepa-live-qa stdio MCP server (v0.8.0)', () => {
     try {
       const rInit = await rpc('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test' } });
       assert.equal(rInit.result?.['protocolVersion'], '2024-11-05');
-      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '0.8.0');
+      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '0.9.0');
       proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       assert.deepEqual((await rpc('ping')).result, {});
 
       const tools = (await rpc('tools/list')).result?.['tools'] as Array<{ name: string }>;
-      assert.equal(tools.length, 13);
+      assert.equal(tools.length, 14);
       assert.ok(tools.some((t) => t.name === 'jepa_report_verdict'));
+      assert.ok(tools.some((t) => t.name === 'jepa_stream'));
       assert.ok(tools.some((t) => t.name === 'jepa_verify_formal'));
 
       const rBadFault = await rpc('tools/call', { name: 'jepa_inject_fault', arguments: { action: 'apply' } });
       assert.equal(rBadFault.result?.['isError'], true);
       assert.equal((await rpc('tools/call', { name: 'jepa_inject_fault', arguments: { action: 'bogus', id: 'OCCLUSION' } })).result?.['isError'], true);
       assert.equal((await rpc('tools/call', { name: 'jepa_plan_step', arguments: { goal_xy: [0.2, 0.2], steps: 0 } })).result?.['isError'], true);
+      assert.equal((await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'bogus' } })).result?.['isError'], true);
+      assert.equal((await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'start', source: 'watch_dir' } })).result?.['isError'], true);
+      assert.equal((await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'push' } })).result?.['isError'], true);
       const rBadRegime = await rpc('tools/call', { name: 'jepa_check_action', arguments: { action: [1.0, 0.0], regime_mode: '' } });
       assert.equal(rBadRegime.result?.['isError'], true);
       assert.match(String(parseToolText(rBadRegime)['error']), /INVALID_ARG:regime_mode/);
@@ -112,6 +116,18 @@ describe('jepa-live-qa stdio MCP server (v0.8.0)', () => {
       assert.equal(mData['multimodal_fused'], true); assert.equal(mData['text_embed_dim'], 4);
       assert.equal(typeof mData['refined_desync_sec'], 'number');
       assert.ok(Array.isArray(mData['desync_scores']) && (mData['anomaly_frames'] as number[]).includes(5));
+
+      // Live jepa_stream: watch_dir -> poll -> push_buffer -> push -> stop
+      const rSwd = await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'start', source: 'watch_dir', target: mediaDir, backbone: 'visual_conv', offline: true } });
+      assert.equal(rSwd.result?.['isError'], false);
+      await new Promise((r) => setTimeout(r, 80));
+      const pWd = parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'poll', physics_prior: { fragility: 0.7 } } }))['data'] as Record<string, unknown>;
+      assert.ok((pWd['frames_processed'] as number) >= 1 && pWd['running'] === true);
+      const rSpb = await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'start', source: 'push_buffer', backbone: 'visual_conv', offline: true } });
+      assert.equal(rSpb.result?.['isError'], false);
+      const pPush = parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'push', path: resolve(mediaDir, 'f_00.ppm') } }))['data'] as Record<string, unknown>;
+      assert.equal(pPush['pushed_seq'], 1);
+      assert.equal((parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'stop' } }))['data'] as Record<string, unknown>)['running'], false);
       const rArm = await rpc('tools/call', { name: 'jepa_start_world', arguments: { world: 'arm_7dof', seed: 42, integrator: 'tao', track_entropy: true } });
       assert.equal(rArm.result?.['isError'], false);
       const apData = parseToolText(await rpc('tools/call', { name: 'jepa_plan_step', arguments: { goal_q: [0.3, -0.2, 0.15, -0.3, 0.1, 0.15, 0.0], steps: 3 } }))['data'] as Record<string, unknown>;

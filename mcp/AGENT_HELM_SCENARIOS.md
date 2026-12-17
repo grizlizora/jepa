@@ -1,6 +1,6 @@
-# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v0.8.0)
+# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v0.9.0)
 
-Four reproducible LLM-driven symbiotic missions over the **13 native MCP tools** (`mcp/src/server.ts`), supporting `physics_prior` (+ localized `zones` + `text_embed`), structured `physics_telemetry` (+ `detail_request` + live `belief_trace_var`), `jepa_report_verdict` → ACI, `zero_retrain` / `checkpoint_path`, and `regime_mode` (`strict` | `advisory` | `override_reanchor`), with deterministic replay verified by `mcp/test/helm-missions.test.ts` and optional JSONL trace logging via `JEPA_MCP_TRACE_OUT`.
+Four reproducible LLM-driven symbiotic missions over the **14 native MCP tools** (`mcp/src/server.ts`), supporting continuous zero-backlog visual streaming (`jepa_stream`), `physics_prior` (+ localized `zones` + `text_embed`), structured `physics_telemetry` (+ `detail_request` + live `belief_trace_var`), `jepa_report_verdict` → ACI, `zero_retrain` / `checkpoint_path`, and `regime_mode` (`strict` | `advisory` | `override_reanchor`), with deterministic replay verified by `mcp/test/helm-missions.test.ts` and optional JSONL trace logging via `JEPA_MCP_TRACE_OUT`.
 
 ---
 
@@ -31,10 +31,10 @@ Set `JEPA_MCP_TRACE_OUT=/tmp/jepa_helm.jsonl` in the MCP server `env` to append 
 
 ---
 
-## Mission 3 — 4-Modality Coarse-to-Fine Forensics (Photo ROI + Video Zoom + Audio STFT + Text Embed)
+## Mission 3 — 4-Modality Coarse-to-Fine Forensics & Continuous Live Stream (`jepa_stream`)
 1. **Inspect Media:** Call `jepa_analyze_media({ "paths": ["<photo_or_video>"], "audio_path": "<wav_or_mp4>", "text_command": "inspect contact continuity", "text_embed": [0.2, -0.4, 0.7, 0.1], "backbone": "auto", "offline": true, "use_slq": true, "seed": 42 })`.
-2. **Cross-Check:** Single photo emits `mode: "photo_spatial"` + normalized `roi_bbox` in `detail_request.focus`; multi-frame video runs Pass-1 slot localization (suppressing uniform camera pan) + Pass-2 native `fine_zoom` window; audio runs local high-res STFT emitting `refined_desync_sec`.
-3. **Pass Criteria:** `multimodal_fused === true`, finite `rankme_h`, `rankme_z`, `rankme_audio`, `rollout_drift`, exact native `source_anomaly_frames` / `fine_zoom`, and exact `refined_desync_sec` on shifted/phantom audio impacts.
+2. **Attach Continuous Feed:** Call `jepa_stream({ "action": "start", "source": "watch_file", "target": "/tmp/sim_cam.png", "backbone": "visual_conv" })`, poll `<1 ms` telemetry via `jepa_stream({ "action": "poll", "physics_prior": { "zones": [{ "label": "cup", "bbox": [0.5, 0.5, 0.9, 0.9], "fragility": 0.9 }] } })`, and close cleanly with `jepa_stream({ "action": "stop" })`.
+3. **Pass Criteria:** `multimodal_fused === true`, finite `rankme_h`/`rankme_z`/`rankme_audio`/`rollout_drift`, exact `source_anomaly_frames`/`fine_zoom`/`refined_desync_sec`, and zero-backlog `jepa_stream` (`running === false` after `stop`).
 
 ---
 
