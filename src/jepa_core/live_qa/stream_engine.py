@@ -38,7 +38,7 @@ class LiveStreamEngine:
         self._frames, self._dropped, self._seq, self._latency_ms, self._prior_ver, self._bvar = 0, 0, 0, 0.0, 0, 0.0  # noqa: E501
         self._resolution, self._backbone, self._slot, self._bbox, self._uniform = [0, 0], self._flt.backbone_used, self._flt.last_slot, list(self._flt.last_bbox), False  # noqa: E501
         self._last_error: str | None = None
-        self._telem: dict[str, Any] = self._flt.make_telemetry(self._resolved_prior)
+        self._spatial, self._telem = dict(self._flt.last_spatial), self._flt.make_telemetry(self._resolved_prior)  # noqa: E501
         self._worker = threading.Thread(target=self._loop, name="jepa-stream-worker", daemon=True)
         self._worker.start()
     def _loop(self) -> None:
@@ -53,21 +53,22 @@ class LiveStreamEngine:
             if item is None:
                 continue
             frame, seq, dropped = item
-            t0 = time.perf_counter()
+            t0, now_pre = time.perf_counter(), time.monotonic()
             if self._step_delay > 0.0:
                 self._stop_ev.wait(self._step_delay)
             with self._lock:
                 prior_snap, next_idx, p_ver = dict(self._resolved_prior), self._frames, self._prior_ver  # noqa: E501
+                dt_sec = max(1e-3, min(1.0, now_pre - self._last_ts)) if self._last_ts > 0.0 else (1.0 / 30.0)  # noqa: E501
             try:
-                telem = self._flt.process(frame, next_idx, prior_snap)
+                telem = self._flt.process(frame, next_idx, prior_snap, dt_sec=dt_sec)
                 bvar = float(self._flt.bel.var.sum().item()) if self._flt.bel is not None else 0.0
-                bb, sl, bx, uni = self._flt.backbone_used, self._flt.last_slot, list(self._flt.last_bbox), self._flt.last_uniform  # noqa: E501
+                bb, sl, bx, uni, sp = self._flt.backbone_used, self._flt.last_slot, list(self._flt.last_bbox), self._flt.last_uniform, dict(self._flt.last_spatial)  # noqa: E501
                 dt_ms, now = (time.perf_counter() - t0) * 1000.0, time.monotonic()
                 with self._lock:
                     if self._prior_ver != p_ver:
                         telem = self._flt.make_telemetry(self._resolved_prior)
                     self._frames, self._dropped, self._seq = self._frames + 1, self._dropped + dropped, max(self._seq, seq)  # noqa: E501
-                    self._latency_ms, self._last_ts, self._telem, self._last_error = dt_ms, now, telem, None  # noqa: E501
+                    self._latency_ms, self._last_ts, self._telem, self._last_error, self._spatial = dt_ms, now, telem, None, sp  # noqa: E501
                     self._resolution, self._bvar, self._backbone, self._slot, self._bbox, self._uniform = [int(frame.size(1)), int(frame.size(2))], bvar, bb, sl, bx, uni  # noqa: E501
             except Exception as exc:
                 with self._lock:
@@ -97,7 +98,7 @@ class LiveStreamEngine:
                 "frames_processed": self._frames, "dropped_frames": self._dropped, "last_frame_seq": self._seq, "fps_processed": round(self._frames / elapsed, 3),  # noqa: E501
                 "latency_ms": round(self._latency_ms, 3), "stale_sec": round(stale, 4), "resolution": list(self._resolution), "belief_trace_var": self._bvar,  # noqa: E501
                 "slot_id": self._slot, "roi_bbox": list(self._bbox), "uniform_shift": self._uniform, "resolved_prior": dict(self._resolved_prior),  # noqa: E501
-                "physics_telemetry": dict(self._telem), "last_error": self._last_error,
+                "spatial_3d": dict(self._spatial), "physics_telemetry": dict(self._telem), "last_error": self._last_error,  # noqa: E501
             }
     def stop(self) -> dict[str, Any]:
         self._stop_ev.set()

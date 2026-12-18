@@ -13,6 +13,7 @@ const ZONE_SCHEMA: Record<string, unknown> = {
     frame_range: numArr('[t0,t1]'), time_range_sec: numArr('[s0,s1]'), freq_band_hz: numArr('[f0,f1]'),
     geometry: { type: 'object', properties: { indent: { type: 'number' }, tilt: { type: 'number' }, curvature: { type: 'number' }, asymmetry: { type: 'number' } }, additionalProperties: false },
     friction: { type: 'number' }, mass_scale: { type: 'number' }, restitution: { type: 'number' }, fragility: { type: 'number' },
+    metric_size_m: { type: 'number' }, fov_deg: { type: 'number' },
   },
   additionalProperties: false,
 };

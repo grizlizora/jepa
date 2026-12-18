@@ -52,7 +52,7 @@ function writeSyntheticWav(path: string, sr = 8000): void {
   writeFileSync(path, Buffer.concat([hdr, data]));
 }
 
-describe('jepa-live-qa stdio MCP server (v0.9.0)', () => {
+describe('jepa-live-qa stdio MCP server (v1.0.0)', () => {
   it('verifies 14 tools, jepa_stream, verdicts, detail_request, zero_retrain, formal & multimodal', async () => {
     const mediaDir = `/tmp/jmcp-frames-${process.pid}`;
     const wavPath = resolve(mediaDir, 'burst.wav');
@@ -80,7 +80,7 @@ describe('jepa-live-qa stdio MCP server (v0.9.0)', () => {
     try {
       const rInit = await rpc('initialize', { protocolVersion: '2024-11-05', clientInfo: { name: 'test' } });
       assert.equal(rInit.result?.['protocolVersion'], '2024-11-05');
-      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '0.9.0');
+      assert.equal((rInit.result?.['serverInfo'] as Record<string, unknown>)['version'], '1.0.0');
       proc.stdin.write(`${JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' })}\n`);
       assert.deepEqual((await rpc('ping')).result, {});
 
@@ -121,8 +121,8 @@ describe('jepa-live-qa stdio MCP server (v0.9.0)', () => {
       const rSwd = await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'start', source: 'watch_dir', target: mediaDir, backbone: 'visual_conv', offline: true } });
       assert.equal(rSwd.result?.['isError'], false);
       await new Promise((r) => setTimeout(r, 80));
-      const pWd = parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'poll', physics_prior: { fragility: 0.7 } } }))['data'] as Record<string, unknown>;
-      assert.ok((pWd['frames_processed'] as number) >= 1 && pWd['running'] === true);
+      const pWd = parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'poll', physics_prior: { fragility: 0.7, zones: [{ label: 'ball', metric_size_m: 0.2, fov_deg: 60.0 }] } } }))['data'] as Record<string, unknown>;
+      assert.ok((pWd['frames_processed'] as number) >= 1 && pWd['running'] === true && typeof pWd['spatial_3d'] === 'object');
       const rSpb = await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'start', source: 'push_buffer', backbone: 'visual_conv', offline: true } });
       assert.equal(rSpb.result?.['isError'], false);
       const pPush = parseToolText(await rpc('tools/call', { name: 'jepa_stream', arguments: { action: 'push', path: resolve(mediaDir, 'f_00.ppm') } }))['data'] as Record<string, unknown>;

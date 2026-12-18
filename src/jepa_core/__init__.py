@@ -17,6 +17,7 @@ from jepa_core.dynamics import (
     GenericEntropyStep,
     LatentBeliefFilter,
     SlotSymplecticPredictor,
+    Spatial3DParticleFilter,
     SymplecticPredictor,
     ViabilitySDF,
 )
@@ -45,6 +46,8 @@ from jepa_core.planners import (
 )
 from jepa_core.registry import ENCODERS, OBJECTIVES, PLANNERS, PREDICTORS, Registry
 
+__version__ = "1.0.0"
+
 __all__ = [
     "AudioSpecEncoder",
     "BeliefState",
@@ -68,6 +71,7 @@ __all__ = [
     "ShieldedPlanner",
     "SlotSymplecticPredictor",
     "SlotVisualEncoder",
+    "Spatial3DParticleFilter",
     "StateBundle",
     "SymplecticPredictor",
     "TextCommandEncoder",

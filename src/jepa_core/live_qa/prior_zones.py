@@ -10,6 +10,7 @@ import torch
 _ZONE_KEYS = {
     "label", "bbox", "center", "radius", "frame_range", "time_range_sec",
     "freq_band_hz", "geometry", "friction", "mass_scale", "restitution", "fragility",
+    "metric_size_m", "fov_deg",
 }
 _GEOM_KEYS = ("indent", "tilt", "curvature", "asymmetry")
 
@@ -45,10 +46,12 @@ def parse_prior_zones(raw: Any) -> list[dict[str, Any]]:
                 z[k] = b
             elif k == "center":
                 z[k] = _num_list(v, (2, 3), k)
-            elif k == "radius":
-                if (r := _num(v, k)) <= 0.0:
-                    raise ValueError("INVALID_ARG:physics_prior:zones:radius")
-                z[k] = r
+            elif k in ("radius", "metric_size_m", "fov_deg"):
+                val = _num(v, k)
+                ok = (val > 0.0) if k == "radius" else ((0.0 < val <= 1000.0) if k == "metric_size_m" else (1.0 < val < 179.0))  # noqa: E501
+                if not ok:
+                    raise ValueError(f"INVALID_ARG:physics_prior:zones:{k}")
+                z[k] = val
             elif k in ("frame_range", "time_range_sec", "freq_band_hz"):
                 pair = _num_list(v, (2,), k)
                 if pair[0] > pair[1] or pair[0] < 0.0:
@@ -63,8 +66,6 @@ def parse_prior_zones(raw: Any) -> list[dict[str, Any]]:
                 z[k] = max(lo, min(hi, _num(v, k)))
         out.append(z)
     return out
-
-
 def eval_spatial_zones(
     pos: torch.Tensor, base_prior: dict[str, Any], sem_dim: int, device: torch.device,
 ) -> tuple[torch.Tensor, dict[str, Any]]:
@@ -89,8 +90,6 @@ def eval_spatial_zones(
         vec[0, i] = val
     eff["geometry"], eff["zones"] = geom, zones
     return vec.clamp(-1.0, 1.0), eff
-
-
 def zone_patch_weights(
     side: int, zones: list[dict[str, Any]], device: torch.device, frame_idx: int | None = None,
 ) -> torch.Tensor:
@@ -111,8 +110,6 @@ def zone_patch_weights(
         boost = 1.5 + 2.0 * float(z.get("fragility", 0.0)) + sum(abs(v) for v in (z.get("geometry") or {}).values())  # noqa: E501
         w = torch.where(inside, w * boost, w)
     return w
-
-
 def zone_audio_weights(
     zones: list[dict[str, Any]], sr: int, n_fft: int, s0: int, hop: int, n_steps: int,
     device: torch.device,

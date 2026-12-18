@@ -20,6 +20,7 @@ from jepa_core.live_qa import media_coarse_fine as mcf
 from jepa_core.live_qa import media_features as mf
 from jepa_core.live_qa.media_loader import load_media_frames_meta
 from jepa_core.live_qa.media_multimodal import run_multimodal_media
+from jepa_core.live_qa.spatial_tracker import SpatialTracker
 from jepa_core.live_qa.symbiotic_bridge import (
     build_physics_telemetry,
     effective_tau,
@@ -74,7 +75,6 @@ def analyze_media(
     with torch.no_grad():
         d_zero = sigreg(torch.zeros(num_frames, lat, device=dev))
     acts, q_dim = torch.zeros(1, num_frames - 1, 2, device=dev), lat // 2
-
     opt = torch.optim.Adam(list(enc.parameters()) + list(symp.parameters()), lr=4e-3)
     for _ in range(20):
         opt.zero_grad()
@@ -87,7 +87,6 @@ def analyze_media(
         l_symp = 2.0 * F.smooth_l1_loss(symp.step(z[:, :-1], acts), z[:, 1:].detach(), beta=0.25)
         check_finite(l_anti + l_eff + l_symp, "media_dyn_loss").backward()
         opt.step()
-
     with torch.no_grad():
         h_fin, z_fin = enc(obs_in)
         pred_err = (symp.step(z_fin[:, :-1], acts) - z_fin[:, 1:]).norm(dim=-1)[0]
@@ -100,7 +99,6 @@ def analyze_media(
         sdf_opt.zero_grad()
         check_finite(self_supervised_sdf_loss(sdf, z_fin[:, 1:], s.unsqueeze(0), lambda_eikonal=0.05), "media_sdf_loss").backward()  # noqa: E501
         sdf_opt.step()
-
     with torch.no_grad():
         tau_max = effective_tau(calibrate_conformal_tau(sdf, cln, alpha=0.02), resolved_prior)
         w_scores = sdf(z_fin[0, 1:])
@@ -109,18 +107,24 @@ def analyze_media(
         drift = rollout_drift(symp.rollout(z_fin[:, 0], acts), z_fin[:, 1:])
     bel_var, bel_base = mcf.compute_media_belief_var(z_fin, symp, acts, inliers)
     focus, uniform_shift = mcf.localize_slot_anomaly(frames, dev, resolved_prior.get("zones"), samp_idx)  # noqa: E501
+    sp_tr, diffs_v = SpatialTracker(), (frames[0, 1:] - frames[0, :-1]).abs().mean(dim=1)
+    sp_3d = sp_tr.last_state
+    for t_i in range(num_frames - 1):
+        sp_3d = sp_tr.update(diffs_v[t_i], resolved_prior, dt_sec=1.0 / 30.0, occluded=((t_i + 1) in anoms) or uniform_shift)  # noqa: E501
+    focus["spatial_3d"] = sp_3d
     fine_zoom = mcf.fine_zoom_video_window(paths, src_anoms[0], src_n, dev) if (src_anoms and src_n > num_frames) else None  # noqa: E501
     if fine_zoom is not None:
-        focus["frame_window"] = fine_zoom["window"]
-        focus["refined_anomaly_frame"] = fine_zoom["refined_anomaly_frame"]
+        focus["frame_window"], focus["refined_anomaly_frame"] = fine_zoom["window"], fine_zoom["refined_anomaly_frame"]  # noqa: E501
     max_w, surp_pk = float(w_scores.max().item()), float(s.max().item())
+    if float(sp_3d["looming_risk"]) > 0.0 and not uniform_shift:
+        max_w = max(max_w + float(sp_3d["looming_risk"]) * max(abs(tau_max), 0.25), tau_max * (0.85 + 0.5 * float(sp_3d["looming_risk"])))  # noqa: E501
     telem = build_physics_telemetry(max_w, tau_max, 0.0, 0.0, surp_pk, cow.tau_enter, False, bel_var, bel_base, focus, uniform_shift)  # noqa: E501
     out: dict[str, Any] = {
         "mode": "video_temporal", "backbone_used": backbone_used, "num_frames": num_frames,
         "source_num_frames": src_n, "sampled_frame_indices": samp_idx, "resolution": orig_hw,
         "rankme_h": rankme(h_fin), "rankme_z": rankme(z_fin), "rollout_drift": drift,
         "anomaly_frames": anoms, "source_anomaly_frames": src_anoms, "fine_zoom": fine_zoom,
-        "uniform_camera_shift": uniform_shift, "belief_trace_var": bel_var,
+        "uniform_camera_shift": uniform_shift, "belief_trace_var": bel_var, "spatial_3d": sp_3d,
         "max_sdf_score": max_w, "tau_max": tau_max, "cow_surprise_peak": surp_pk,
         "resolved_prior": resolved_prior, "physics_telemetry": telem,
     }

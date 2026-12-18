@@ -5,6 +5,21 @@ from __future__ import annotations
 from typing import Any
 
 
+def verify_pinhole_tau_identity() -> bool:
+    """Prove pinhole dr/dZ < 0 and scale-free biological tau = r / r_dot == -Z / Z_dot."""
+    import sympy as sp
+
+    f, s_m, z = sp.symbols("f S Z", real=True, positive=True)
+    z_dot = sp.Symbol("Z_dot", real=True, nonzero=True)
+    r = f * s_m / (2 * z)
+    dr_dz = sp.diff(r, z)
+    mono_neg = sp.simplify(dr_dz + f * s_m / (2 * z**2)) == 0 and bool(dr_dz.is_negative)
+    tau = sp.simplify(r / (dr_dz * z_dot))
+    tau_exact = sp.simplify(tau + z / z_dot) == 0
+    indep_fs = sp.diff(tau, f) == 0 and sp.diff(tau, s_m) == 0
+    return bool(mono_neg and tau_exact and indep_fs)
+
+
 def run_sympy_proofs() -> dict[str, Any]:
     """Prove Tao 4d (+ U(1) gauge), GENERIC 1st/2nd law + degeneracy, CoW SPD, SLQ & Tangent."""
     import sympy as sp
@@ -108,5 +123,6 @@ def run_sympy_proofs() -> dict[str, Any]:
         "generic_degeneracy": generic_degen, "tikhonov_cow_spd": cow_spd,
         "slq_hutchinson_unbiased": slq_unbiased, "tangent_so_scale_trans_invariant": tangent_inv,
         "kinetic_whitened_cholesky_identity": chol_ke and chol_white and chol_wrong_l_fails,
+        "pinhole_tau_ttc_identity": verify_pinhole_tau_identity(),
     }
     return {"passed": all(det.values()), "skipped": False, "details": det}

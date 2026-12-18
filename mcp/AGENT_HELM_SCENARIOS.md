@@ -1,6 +1,6 @@
-# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v0.9.0)
+# Agent-at-the-Helm Playbook (`jepa-live-qa-mcp` v1.0.0)
 
-Four reproducible LLM-driven symbiotic missions over the **14 native MCP tools** (`mcp/src/server.ts`), supporting continuous zero-backlog visual streaming (`jepa_stream`), `physics_prior` (+ localized `zones` + `text_embed`), structured `physics_telemetry` (+ `detail_request` + live `belief_trace_var`), `jepa_report_verdict` → ACI, `zero_retrain` / `checkpoint_path`, and `regime_mode` (`strict` | `advisory` | `override_reanchor`), with deterministic replay verified by `mcp/test/helm-missions.test.ts` and optional JSONL trace logging via `JEPA_MCP_TRACE_OUT`.
+Four reproducible LLM-driven symbiotic missions over the **14 native MCP tools** (`mcp/src/server.ts`), supporting continuous zero-backlog visual streaming (`jepa_stream`) with subpixel `spatial_3d` (biological $\tau$-TTC + LLM metric-anchored 3D particle/Fisher filter), `physics_prior` (+ localized `zones`, `metric_size_m`, `fov_deg` + `text_embed`), structured `physics_telemetry` (+ `detail_request` + live `belief_trace_var`), `jepa_report_verdict` → ACI, `zero_retrain` / `checkpoint_path`, and `regime_mode` (`strict` | `advisory` | `override_reanchor`), with deterministic replay verified by `mcp/test/helm-missions.test.ts` and optional JSONL trace logging via `JEPA_MCP_TRACE_OUT`.
 
 ---
 
@@ -33,7 +33,7 @@ Set `JEPA_MCP_TRACE_OUT=/tmp/jepa_helm.jsonl` in the MCP server `env` to append 
 
 ## Mission 3 — 4-Modality Coarse-to-Fine Forensics & Continuous Live Stream (`jepa_stream`)
 1. **Inspect Media:** Call `jepa_analyze_media({ "paths": ["<photo_or_video>"], "audio_path": "<wav_or_mp4>", "text_command": "inspect contact continuity", "text_embed": [0.2, -0.4, 0.7, 0.1], "backbone": "auto", "offline": true, "use_slq": true, "seed": 42 })`.
-2. **Attach Continuous Feed:** Call `jepa_stream({ "action": "start", "source": "watch_file", "target": "/tmp/sim_cam.png", "backbone": "visual_conv" })`, poll `<1 ms` telemetry via `jepa_stream({ "action": "poll", "physics_prior": { "zones": [{ "label": "cup", "bbox": [0.5, 0.5, 0.9, 0.9], "fragility": 0.9 }] } })`, and close cleanly with `jepa_stream({ "action": "stop" })`.
+2. **Attach Continuous Feed & Metric 3D Anchor:** Call `jepa_stream({ "action": "start", "source": "watch_file", "target": "/tmp/sim_cam.png", "backbone": "visual_conv" })`, poll `<1 ms` telemetry + `spatial_3d` via `jepa_stream({ "action": "poll", "physics_prior": { "zones": [{ "label": "cup", "bbox": [0.5, 0.5, 0.9, 0.9], "fragility": 0.9, "metric_size_m": 0.09, "fov_deg": 60.0 }] } })`, and close cleanly with `jepa_stream({ "action": "stop" })`.
 3. **Pass Criteria:** `multimodal_fused === true`, finite `rankme_h`/`rankme_z`/`rankme_audio`/`rollout_drift`, exact `source_anomaly_frames`/`fine_zoom`/`refined_desync_sec`, and zero-backlog `jepa_stream` (`running === false` after `stop`).
 
 ---
@@ -42,4 +42,4 @@ Set `JEPA_MCP_TRACE_OUT=/tmp/jepa_helm.jsonl` in the MCP server `env` to append 
 1. **Formal Proofs:** Call `jepa_verify_formal({ "checks": ["z3", "sympy", "quint"] })`.
 2. **Multi-World Stress:** Call `jepa_reality_gate({ "offline": true, "device": "cpu" })`.
 3. **Shutdown:** Call `jepa_stop({})`.
-4. **Pass Criteria:** `verify_formal.passed === true` (`Z3` passivity + HJ monotonicity/contraction + ACI + Joseph belief contraction + `sat` mutants; `SymPy` Tao+$U(1)$ $Sp(4)$ closure + 2×2 Cholesky kinetic whitening + 2×2 SPD GENERIC degeneracy + Tikhonov CoW SPD + SLQ unbiasedness + Centered Tangent invariances; `Quint` typecheck + 4-seed 6-action coverage incl. `damped_reanchor` + `inv_anchor_safe` mutant + two-sided ITF replay) AND `reality_gate.passed === true` (`two_room`, `cube3d`, `visual`, `arm_7dof`, `shield_block_rate === 1.0`, `total_violations === 0`, `sha256_immutable === true`, `progress_ok === true`).
+4. **Pass Criteria:** `verify_formal.passed === true` (`Z3` passivity + HJ monotonicity/contraction + ACI + Joseph belief contraction + `sat` mutants; `SymPy` Tao+$U(1)$ $Sp(4)$ closure + 2×2 Cholesky kinetic whitening + pinhole $\tau$-TTC identity + 2×2 SPD GENERIC degeneracy + Tikhonov CoW SPD + SLQ unbiasedness + Centered Tangent invariances; `Quint` typecheck + 4-seed 6-action coverage incl. `damped_reanchor` + `inv_anchor_safe` mutant + two-sided ITF replay) AND `reality_gate.passed === true` (`two_room`, `cube3d`, `visual`, `arm_7dof`, `shield_block_rate === 1.0`, `total_violations === 0`, `sha256_immutable === true`, `progress_ok === true`).

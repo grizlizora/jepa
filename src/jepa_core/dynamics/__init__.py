@@ -8,6 +8,7 @@ from jepa_core.dynamics.semantic_channel import (
     metric_midpoint_dissipate,
 )
 from jepa_core.dynamics.slot_symplectic import SlotSymplecticPredictor
+from jepa_core.dynamics.spatial_particle_filter import Spatial3DParticleFilter, focal_norm
 from jepa_core.dynamics.symplectic import PotentialNet, SymplecticPredictor
 from jepa_core.dynamics.tao_symplectic import FullSPDMetricNet, GaugeConnectionNet, tao_step_4d
 from jepa_core.dynamics.viability_sdf import (
@@ -31,11 +32,13 @@ __all__ = [
     "PotentialNet",
     "SemanticTransitionNet",
     "SlotSymplecticPredictor",
+    "Spatial3DParticleFilter",
     "SymplecticPredictor",
     "ViabilitySDF",
     "calibrate_conformal_tau",
     "directional_eikonal_loss",
     "eikonal_loss",
+    "focal_norm",
     "hj_viability_loss",
     "metric_midpoint_dissipate",
     "reversibility_margin",

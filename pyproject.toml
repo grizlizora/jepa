@@ -1,7 +1,7 @@
 [project]
 name = "jepa-core"
-version = "0.9.0"
-description = "Hybrid Symplectic JEPA Physics & Safety Coprocessor (Tao 4d, GENERIC, BeliefFilter, State-SDF Shield, CoW, Live Stream, 14-Tool MCP & Formal Proofs)"
+version = "1.0.0"
+description = "Hybrid Symplectic JEPA Physics & Safety Coprocessor (Tao 4d, GENERIC, BeliefFilter, Subpixel 3D Particle/Fisher & Tau-TTC, State-SDF Shield, CoW, Live Stream, 14-Tool MCP & Formal Proofs)"
 requires-python = ">=3.10"
 license = { text = "MIT" }
 dependencies = [

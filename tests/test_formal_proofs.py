@@ -30,6 +30,7 @@ def test_sympy_tao_generic_spd_cow_tikhonov_and_slq() -> None:
     assert det["tikhonov_cow_spd"] is True and det["slq_hutchinson_unbiased"] is True
     assert det["tangent_so_scale_trans_invariant"] is True
     assert det["kinetic_whitened_cholesky_identity"] is True
+    assert det["pinhole_tau_ttc_identity"] is True
 
 
 def test_quint_typecheck_multiseed_and_twosided_itf_replay() -> None:

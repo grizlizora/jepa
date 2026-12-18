@@ -1,12 +1,12 @@
-# Integration Guide: Plugging Hybrid JEPA Core (`v0.9.0`) Into Any Backbone
+# Integration Guide: Plugging Hybrid JEPA Core (`v1.0.0`) Into Any Backbone
 
 > **Back to overview:** [README.md](README.md) · **License:** [MIT](LICENSE)
 
-**Hybrid JEPA Core (`v0.9.0`)** is designed as a lightweight, backbone-agnostic plug-in layer (`PyTorch >= 2.1`, `numpy >= 1.24`, `CPU / MPS / CUDA`). You do **not** need to rewrite or retrain a large vision, video, robotics, or LLM/VLM foundation model (`DINOv2`, `V-JEPA`, `LeRobot ACT / Diffusion Policy`, `VLA`, or an `LLM` transformer). Instead, you attach the physics, 2×2 coupled belief-filtering, semantic subspace, safety, and scale-invariant `float64` fast-adaptation modules in a compact latent space (`16–64D`) on top of your existing embeddings — or connect externally via the zero-dependency 14-tool symbiotic `stdio` MCP server (including zero-backlog continuous visual stream `jepa_stream`, `physics_prior` + localized `zones`, `detail_request`, `jepa_report_verdict`, `zero_retrain`, `regime_mode`).
+**Hybrid JEPA Core (`v1.0.0`)** is designed as a lightweight, backbone-agnostic plug-in layer (`PyTorch >= 2.1`, `numpy >= 1.24`, `CPU / MPS / CUDA`). You do **not** need to rewrite or retrain a large vision, video, robotics, or LLM/VLM foundation model (`DINOv2`, `V-JEPA`, `LeRobot ACT / Diffusion Policy`, `VLA`, or an `LLM` transformer). Instead, you attach the physics, 2×2 coupled belief-filtering, subpixel 3D perception (`Spatial3DParticleFilter` + biological $\tau$-divergence TTC), semantic subspace, safety, and scale-invariant `float64` fast-adaptation modules in a compact latent space (`16–64D`) on top of your existing embeddings — or connect externally via the zero-dependency 14-tool symbiotic `stdio` MCP server (including zero-backlog continuous visual stream `jepa_stream`, `physics_prior` + localized `zones` with optional `metric_size_m`/`fov_deg`, `detail_request`, `jepa_report_verdict`, `zero_retrain`, `regime_mode`).
 
 ### Why Standalone JEPA Cannot Replace an LLM (`LLM Commander → JEPA Instrument`)
 
-By the **Data Processing Inequality**, a standalone JEPA encoder compressing observations into a compact latent state cannot reconstruct unseen material or intent priors (*glass vs. steel, slippery water puddle vs. dry shadow, or intentional sci-fi portal rules*) before first contact. In `v0.9.0`, the LLM acts as the **Commander** injecting global or localized `physics_prior.zones` and `text_embed` into `c_sem`, JEPA acts as the **Instrument** running symplectic dynamics, 2×2 $(q,p)$ `LatentBeliefFilter`, continuous latest-frame `jepa_stream`, and `ViabilitySDF` while emitting epistemic `detail_request` (`roi_bbox`, `slot_id`, `frame_window`, `refined_desync_sec`), and the LLM closes the loop via `jepa_report_verdict` (`true_violation` / `false_alarm_camera` / `expected_context` → bounded ACI `tau_max`) or `override_reanchor`.
+By the **Data Processing Inequality**, a standalone JEPA encoder compressing observations into a compact latent state cannot reconstruct unseen material, metric scale, or intent priors (*glass vs. steel, 9 cm mug vs. 2 m boulder, slippery water puddle vs. dry shadow, or intentional sci-fi portal rules*) before first contact. In `v1.0.0`, the LLM acts as the **Commander** injecting global or localized `physics_prior.zones` (including optional `metric_size_m` and `fov_deg`) and `text_embed` into `c_sem`, JEPA acts as the **Instrument** running symplectic dynamics, 2×2 $(q,p)$ `LatentBeliefFilter`, continuous latest-frame `jepa_stream` (`spatial_3d`: subpixel ROI, scale-free biological $\tau$-TTC, and metric 3D particle/Fisher tracking only when anchored), and `ViabilitySDF` while emitting epistemic `detail_request`, and the LLM closes the loop via `jepa_report_verdict` or `override_reanchor`.
 
 ---
 
@@ -150,7 +150,7 @@ assert cow.base_sha256() == base_hash
 
 ---
 
-## Recipe 3: Direct Under-the-Hood LLM / VLM World-Model Integration (`v0.9.0`)
+## Recipe 3: Direct Under-the-Hood LLM / VLM World-Model Integration (`v1.0.0`)
 
 Attach Hybrid JEPA Core directly to an LLM/VLM transformer's final hidden states (`hidden_states[-1]`) alongside multi-object `SlotVisualEncoder`, `CrossModalJEPA` (Centered Tangent Alignment), `LatentBeliefFilter` for occluded states, `PhaseSpaceLayout(q_dim, sem_dim)`, `GenericEntropyStep` (`Tao 4d` + convex $U(s)$ / $T(s)$ entropy feedback), and centered matrix-free `SADL(use_slq=True)`:
 
@@ -221,18 +221,20 @@ Connect **Claude Desktop, Claude Code, Cursor, Antigravity, or Windsurf** direct
 }
 ```
 
-Exposes all **14 `v0.9.0` symbiotic MCP tools** (with continuous latest-frame-wins `jepa_stream`, bidirectional `physics_prior` + localized `zones` + `text_embed` → `c_sem`, `zero_retrain` / `checkpoint_path` with fail-closed metadata checks, structured `physics_telemetry` + `detail_request` + `belief_trace_var`, `jepa_report_verdict` → bounded ACI, and `regime_mode`: `strict` | `advisory` | `override_reanchor`):
-`jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step` *(fail-closed on `steps <= 0`)*, `jepa_check_action`, `jepa_report_verdict`, `jepa_inject_fault` *(fail-closed on invalid `action` or missing `id`)*, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate` *(includes `two_room`, `cube3d`, `visual`, `arm_7dof`, SWM)*, `jepa_analyze_media` *(deterministic 4-modality coarse-to-fine: `photo_spatial` + `roi_bbox`, video slot localization + `fine_zoom`, 8/16/24/32-bit & 48 kHz STFT `refined_desync_sec`, `text_embed`, localized `zones`, `use_slq`, `seed`)*, `jepa_stream` *(zero-backlog latest-frame-wins continuous camera/MuJoCo visual stream: `watch_file`, `watch_dir`, `push_buffer`, `camera` via `ffmpeg`, adaptive MAD/Weber–Fechner + 2×2 `LatentBeliefFilter` + live `zones` update on `<1 ms` `poll`)*, `jepa_verify_formal` *(live Z3 incl. Joseph belief contraction, SymPy incl. 2×2 Cholesky whitening & 3-point CTA, Quint + 6-action two-sided ITF replay)*, and `jepa_stop`.
+Exposes all **14 `v1.0.0` symbiotic MCP tools** (with continuous latest-frame-wins `jepa_stream` + `spatial_3d` subpixel ROI / biological $\tau$-TTC / LLM-anchored 3D particle-Fisher tracking, bidirectional `physics_prior` + localized `zones` + `metric_size_m`/`fov_deg` + `text_embed` → `c_sem`, `zero_retrain` / `checkpoint_path` with fail-closed metadata checks, structured `physics_telemetry` + `detail_request` + `belief_trace_var`, `jepa_report_verdict` → bounded ACI, and `regime_mode`: `strict` | `advisory` | `override_reanchor`):
+`jepa_start_world`, `jepa_reset_world`, `jepa_status`, `jepa_plan_step` *(fail-closed on `steps <= 0`)*, `jepa_check_action`, `jepa_report_verdict`, `jepa_inject_fault` *(fail-closed on invalid `action` or missing `id`)*, `jepa_snapshot`, `jepa_rollback`, `jepa_reality_gate` *(includes `two_room`, `cube3d`, `visual`, `arm_7dof`, SWM)*, `jepa_analyze_media` *(deterministic 4-modality coarse-to-fine + `spatial_3d` subpixel/$\tau$-TTC/3D particle tracking on video, `photo_spatial` + `roi_bbox`, `fine_zoom`, 8/16/24/32-bit & 48 kHz STFT `refined_desync_sec`, `text_embed`, localized `zones`, `use_slq`, `seed`)*, `jepa_stream` *(zero-backlog latest-frame-wins continuous camera/MuJoCo visual stream emitting `spatial_3d`, adaptive MAD/Weber–Fechner + 2×2 `LatentBeliefFilter` + live `zones`/`metric_size_m` update on `<1 ms` `poll`)*, `jepa_verify_formal` *(live Z3 incl. Joseph belief contraction, SymPy incl. 2×2 Cholesky whitening, pinhole $\tau$-TTC identity & 3-point CTA, Quint + 6-action two-sided ITF replay)*, and `jepa_stop`.
 
-### Continuous Live Camera / MuJoCo Ingestion (`jepa_stream`)
+### Continuous Live Camera / MuJoCo Ingestion (`jepa_stream` + `spatial_3d`)
 
 ```python
 from jepa_core.live_qa import LiveStreamEngine
 
 # Attach once to a live MuJoCo camera file (or watch_dir / push_buffer / ffmpeg camera URL)
 stream = LiveStreamEngine(source="watch_file", target="/tmp/sim_cam.png", backbone="visual_conv")
-snap = stream.poll(physics_prior={"zones": [{"label": "cup", "bbox": [0.5, 0.5, 0.9, 0.9], "fragility": 0.95}]})
-print(snap["frames_processed"], snap["dropped_frames"], snap["physics_telemetry"]["detail_request"])
+snap = stream.poll(
+    physics_prior={"zones": [{"label": "cup", "bbox": [0.5, 0.5, 0.9, 0.9], "fragility": 0.95, "metric_size_m": 0.09, "fov_deg": 60.0}]}
+)
+print(snap["spatial_3d"], snap["physics_telemetry"]["detail_request"])
 stream.stop()
 ```
 
