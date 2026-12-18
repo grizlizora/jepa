@@ -250,3 +250,17 @@ PYTHONPATH=src uv run python -m jepa_core.live_qa.daemon --sock /tmp/jepa_qa.soc
 ```
 
 Supported commands: `start`, `reset-world`, `status`, `plan-step`, `raw-action`, `report-verdict`, `fault`, `snapshot`, `rollback`, `suite`, `reality-gate`, `analyze-media`, `stream`, `verify-formal`, `stop`.
+
+---
+
+## Recipe 5: IntPhys 2 Leaderboard Evaluation (`recipes/intphys2_eval.py`)
+
+Keep the `facebook/IntPhys2` dataset (`--data-dir`) and generated `.jsonl`/`.json` outputs (`--output`, `--summary-json`) strictly **outside** the `jepa/` repository:
+
+```bash
+uv run python -m recipes.intphys2_eval \
+  --data-dir /ABS/PATH/TO/benchmarks/intphys2/dataset \
+  --split HeldOut \
+  --output /ABS/PATH/TO/benchmarks/intphys2/heldout_submission.jsonl \
+  --backbone visual_conv --offline --max-frames 32
+```
